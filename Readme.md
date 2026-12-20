@@ -1,21 +1,65 @@
 # Fusion
 
-Fusion checks database schemas stored in YAML. Run `fusion validate` locally or in CI to catch mistakes such as a table without a primary key, a misspelled option, or a MongoDB field without a type. Validation reads one file and requires no database connection or credentials.
+Review database schema changes in Git, check the live database for drift and apply additive migrations from YAML. Fusion runs locally as a Go CLI.
 
-## Try it
+| Database | Validate and compare files | Live plan, diff, drift, apply and rollback |
+| --- | --- | --- |
+| SQLite | Yes | [Try the shop example](#try-it-with-sqlite) |
+| PostgreSQL | Yes | [Public schema guide](PostgreSQL.md) |
+| MySQL | Yes | Offline only |
+| MongoDB | Yes | Offline only |
 
-Use Go 1.22.6 or newer. From the repository root, run
+## Try it with SQLite
+
+Use Go 1.22.6 or newer and a C compiler for the SQLite driver. Run these commands from the repository root. Choose an unused path for the demo database.
 
 ```sh
-go build -o fusion .
-./fusion validate -f cmdControllers/postgresql/postgres.yaml
+CGO_ENABLED=1 go build -o fusion .
+./fusion validate -f examples/shop.yaml
+./fusion plan -f examples/shop.yaml --db shop.db
+./fusion apply -f examples/shop.yaml --db shop.db --yes
 ```
 
-A successful check prints `Manifest valid` and exits with status 0. Use `-f` or `--file` to select the manifest. A missing file, malformed document or failed schema check produces an error and exits with status 1.
+The [first manifest](examples/shop.yaml) creates an `orders` table. [Version two](examples/shop-v2.yaml) adds an optional reference and an index. Review the file changes and compare them with the live database before applying them.
 
-## Write a manifest
+```sh
+./fusion diff --from examples/shop.yaml -f examples/shop-v2.yaml
+./fusion plan -f examples/shop-v2.yaml --db shop.db
+```
 
-Save this example as `shop.yaml`.
+The live plan should print
+
+```text
++ add column orders.reference
++ create index orders_reference on orders
+```
+
+Apply the change, check for drift, then undo just that migration.
+
+```sh
+./fusion apply -f examples/shop-v2.yaml --db shop.db --yes
+./fusion drift -f examples/shop-v2.yaml --db shop.db
+./fusion rollback --db shop.db --yes
+./fusion drift -f examples/shop.yaml --db shop.db
+```
+
+Both checks should print `No schema changes`. Running `apply` twice against an unchanged schema creates only one migration record.
+
+## Commands
+
+| Command | Behavior |
+| --- | --- |
+| `validate -f desired.yaml` | Checks a single YAML document against the selected engine's validation rules. |
+| `diff --from old.yaml -f desired.yaml` | Compares validated files offline. Prints added, removed and changed paths without printing default values. |
+| `plan -f desired.yaml --db TARGET` | Previews live changes and flags unsupported operations. A missing SQLite file is treated as empty and left untouched. |
+| `diff -f desired.yaml --db TARGET` | Shows the live plan against the target database. |
+| `drift -f desired.yaml --db TARGET` | Exits with code 0 on a match, 2 on differences and 1 on errors. |
+| `apply -f desired.yaml --db TARGET --yes` | Recomputes the plan in a transaction, applies additions and records the migration. |
+| `rollback --db TARGET --yes` | Reverses the latest recorded migration when its safety checks pass. |
+
+Set `FUSION_DB` to a SQLite file path or PostgreSQL URL to omit `--db`. For credentials, inject the URL through your environment. An explicit `--db` takes precedence. File-to-file comparisons ignore the environment. The older `create`, `get`, `push` and `run` commands remain disabled.
+
+## How to write a manifest
 
 ```yaml
 database: sqlite
@@ -26,31 +70,22 @@ spec:
   tables:
     - name: orders
       columns:
-        - name: id
-          type: INTEGER
-          primary_key: true
-        - name: total_cents
-          type: INTEGER
+        - {name: id, type: INTEGER, primary_key: true}
+        - {name: total_cents, type: INTEGER}
 ```
 
-Run `./fusion validate --file shop.yaml`. Remove the `primary_key` line and run it again to see the missing-key diagnostic.
+The top-level `database` selects the validator. `metadata.name` identifies the manifest. The connection target always comes from `--db` or `FUSION_DB`. SQL manifests require typed columns and primary keys. PostgreSQL and MySQL also require a collation. MongoDB uses `spec.collections` with named, typed document fields.
 
-## Choose an engine
+See the complete [SQLite](cmdControllers/sqlite/sqlite.yaml), [PostgreSQL](cmdControllers/postgresql/postgres.yaml), [MySQL](cmdControllers/mysql/mysql.yaml) and [MongoDB](cmdControllers/mongodb/mongodb.yaml) validation examples. The advanced PostgreSQL example includes partitioning and other offline-only features. For a live PostgreSQL migration, use the [PostgreSQL guide](PostgreSQL.md).
 
-The top-level `database` selects the validator. The separate `spec.engine` field can describe a storage engine such as InnoDB.
+## Migration boundaries
 
-| Database | Example | Requirements |
-| --- | --- | --- |
-| PostgreSQL | [postgres.yaml](cmdControllers/postgresql/postgres.yaml) | Charset, collation and at least one table |
-| MySQL | [mysql.yaml](cmdControllers/mysql/mysql.yaml) | Charset, collation and at least one table |
-| SQLite | [sqlite.yaml](cmdControllers/sqlite/sqlite.yaml) | Charset and at least one table. Inline `INTEGER PRIMARY KEY` with optional `AUTOINCREMENT` is supported. |
-| MongoDB | [mongodb.yaml](cmdControllers/mongodb/mongodb.yaml) | Engine and at least one collection with named, typed document fields |
+Back up important databases and review `plan` before using `--yes`. A successful offline validation does not guarantee a live migration can run.
 
-All manifests require `metadata.name` and a single YAML document. SQL tables need a name, typed columns and a primary key. Foreign keys need a name, source and target. The decoder rejects unknown schema fields and duplicate keys.
-
-## Scope
-
-Validation checks the manifest structure and the rules above. It does not check a live database, resolve foreign key targets, evaluate SQL expressions or generate migrations. The prototype commands `apply`, `run`, `push`, `get` and `create` return a nonzero exit code so automation cannot mistake them for successful database operations.
+- SQLite manages tables, named indexes and nullable column additions without keys or defaults. New tables can include one primary key, scalar defaults, unique columns, foreign keys and simple `LIKE` checks. Use plain identifiers and UTF-8.
+- SQLite compares the complete user schema. Extra objects, incompatible table definitions and removals block the migration. Equivalent SQL written differently can require manual review. Engine tuning options are outside schema drift checks.
+- SQLite stores change descriptions and before/after schema fingerprints in `_fusion_history`. Rollback refuses to drop a populated table or a column containing any non-null value. Unexpected schema changes also block rollback.
+- Fusion manages structure. It does not copy application rows, execute arbitrary SQL from manifests or automatically rewrite existing columns.
 
 ## Development
 
@@ -59,4 +94,4 @@ go test ./...
 go vet ./...
 ```
 
-The CLI tests run all four example manifests and cover invalid schemas, invalid arguments and diagnostic output. A useful next step is a read-only schema diff that shows changes before applying a migration.
+The tests exercise all four validation examples, offline comparisons, CLI exit codes, actual SQLite migrations, atomic failure recovery and rollback safeguards. The PostgreSQL guide covers the optional live integration test.

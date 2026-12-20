@@ -1,22 +1,24 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"os"
 
 	"github.com/spf13/cobra"
+	"github.com/sundaram2021/fusionDB/internal/migrate"
+	"github.com/sundaram2021/fusionDB/internal/postgres"
 )
 
 var rootCmd = &cobra.Command{
 	Use:     "fusion",
-	Short:   "Check database manifests offline",
-	Long:    "Validate a PostgreSQL, MySQL, SQLite or MongoDB YAML manifest before committing it. Database execution is still in development.",
-	Example: "  fusion validate -f cmdControllers/postgresql/postgres.yaml",
+	Short:   "Validate and compare database manifests, then apply safe schema additions",
+	Example: "  fusion validate -f cmdControllers/postgresql/postgres.yaml\n  fusion plan -f shop.yaml --db shop.db",
 	// Never let a placeholder look like a successful database operation in CI.
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 		switch cmd.Name() {
-		case "apply", "run", "push", "get", "create":
-			return fmt.Errorf("%s is a prototype. No database operation was performed. Use fusion validate -f <file> for offline checks", cmd.Name())
+		case "run", "push", "get", "create":
+			return fmt.Errorf("%s is a prototype. Use fusion plan to preview a migration", cmd.Name())
 		}
 		return nil
 	},
@@ -24,6 +26,9 @@ var rootCmd = &cobra.Command{
 
 func Execute() {
 	if err := rootCmd.Execute(); err != nil {
+		if errors.Is(err, migrate.ErrDrift) || errors.Is(err, postgres.ErrDrift) {
+			os.Exit(2)
+		}
 		os.Exit(1)
 	}
 }
