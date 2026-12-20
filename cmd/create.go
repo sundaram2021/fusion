@@ -22,9 +22,6 @@ You can use this command to create a fusion with a specified database type and D
 		if dbUser != "" {
 			fmt.Printf("Database User: %s\n", dbUser)
 		}
-		if dbPassword != "" {
-			fmt.Printf("Database Password: %s\n", dbPassword)
-		}
 		if dbHost != "" {
 			fmt.Printf("Database Host: %s\n", dbHost)
 		}

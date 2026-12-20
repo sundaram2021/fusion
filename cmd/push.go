@@ -76,9 +76,6 @@ func forceImplementation() {
 	if dbUser != "" {
 		fmt.Printf("Database User: %s\n", dbUser)
 	}
-	if dbPassword != "" {
-		fmt.Printf("Database Password: %s\n", dbPassword)
-	}
 	if dbHost != "" {
 		fmt.Printf("Database Host: %s\n", dbHost)
 	}
@@ -98,9 +95,6 @@ func quickImplementation() {
 	fmt.Printf("Docker Image: %s\n", dbImage)
 	if dbUser != "" {
 		fmt.Printf("Database User: %s\n", dbUser)
-	}
-	if dbPassword != "" {
-		fmt.Printf("Database Password: %s\n", dbPassword)
 	}
 	if dbHost != "" {
 		fmt.Printf("Database Host: %s\n", dbHost)
