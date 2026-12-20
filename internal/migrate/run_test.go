@@ -138,3 +138,47 @@ func TestLiteralDefaultsRemainOpaque(t *testing.T) {
 		t.Fatal("leaked default")
 	}
 }
+
+func TestRenameRoundTrip(t *testing.T) {
+	db, run := withShop(t)
+	if err := run("apply", extended); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("UPDATE orders SET sku='item-A' WHERE id=1"); err != nil {
+		t.Fatal(err)
+	}
+	renamed := strings.Replace(strings.Replace(extended, "name: sku,", "name: code, renamed_from: sku,", 1), "columns: [sku]", "columns: [code]", 1)
+	for _, bad := range []string{
+		strings.Replace(renamed, "type: TEXT", "type: BLOB", 1),
+		strings.Replace(renamed, "renamed_from: sku", "renamed_from: missing", 1),
+		strings.Replace(renamed, "      indexes:", "        - {name: note, type: TEXT, nullable: true}\n      indexes:", 1),
+	} {
+		if err := run("apply", bad); err == nil {
+			t.Fatal("accepted mismatched rename")
+		}
+	}
+	if err := run("plan", renamed); err != nil {
+		t.Fatal(err)
+	}
+	if err := run("drift", extended); err != nil {
+		t.Fatal("preview changed the schema", err)
+	}
+	for _, op := range []string{"apply", "apply", "drift", "history"} {
+		if err := run(op, renamed); err != nil {
+			t.Fatal(op, err)
+		}
+	}
+	var count int
+	if err := db.QueryRow("SELECT COUNT(*) FROM orders INDEXED BY order_sku WHERE code='item-A'").Scan(&count); err != nil || count != 1 {
+		t.Fatal("renaming lost data or index", err)
+	}
+	if err := run("rollback", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow("SELECT COUNT(*) FROM orders INDEXED BY order_sku WHERE sku='item-A'").Scan(&count); err != nil || count != 1 {
+		t.Fatal("rollback lost data or index", err)
+	}
+	if err := run("rollback", ""); !errors.Is(err, ErrDataLoss) {
+		t.Fatal("expected refusal on populated column", err)
+	}
+}

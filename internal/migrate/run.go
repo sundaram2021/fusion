@@ -13,15 +13,18 @@ import (
 	"strings"
 
 	_ "github.com/mattn/go-sqlite3"
+	"github.com/sundaram2021/fusionDB/internal/manifest"
+	"github.com/sundaram2021/fusionDB/internal/report"
 )
 
 var ErrDrift = errors.New("schema drift detected")
+var ErrDataLoss = errors.New("rollback refused to discard data")
 
 // Run holds one snapshot from inspection through verification. Writable
 // transactions acquire SQLite's writer reservation before computing the plan.
 func Run(ctx context.Context, op string, data []byte, target string, yes bool, out io.Writer) error {
 	write := op == "apply" || op == "rollback"
-	if !write && op != "plan" && op != "diff" && op != "drift" {
+	if !write && op != "plan" && op != "diff" && op != "drift" && op != "history" {
 		return errors.New("unknown SQLite operation")
 	}
 	if write && !yes {
@@ -29,7 +32,7 @@ func Run(ctx context.Context, op string, data []byte, target string, yes bool, o
 	}
 	var desired schema
 	var err error
-	if op != "rollback" {
+	if op != "rollback" && op != "history" {
 		desired, err = compile(data)
 		if err != nil {
 			return err
@@ -54,12 +57,59 @@ func Run(ctx context.Context, op string, data []byte, target string, yes bool, o
 	if err != nil {
 		return err
 	}
+	if op == "history" {
+		if !live.journal {
+			return report.History(out, nil)
+		}
+		rows, err := tx.QueryContext(ctx, "SELECT id,changes FROM _fusion_history ORDER BY id DESC LIMIT 50")
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		var entries []report.Revision
+		for rows.Next() {
+			var id int64
+			var payload []byte
+			if err := rows.Scan(&id, &payload); err != nil {
+				return err
+			}
+			var steps []step
+			if json.Unmarshal(payload, &steps) != nil || len(steps) == 0 {
+				return errors.New("invalid migration history")
+			}
+			entries = append(entries, report.Revision{ID: id, State: "applied", Steps: len(steps)})
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		return report.History(out, entries)
+	}
 	if op == "rollback" {
 		return undo(ctx, tx, live, out)
 	}
 	p, err := compare(ctx, tx, desired, live)
 	if err != nil {
 		return err
+	}
+	rename, previous, err := manifest.Previous(data)
+	if err != nil {
+		return err
+	}
+	if rename != nil && len(live.objects) > 0 && len(p.steps)+len(p.blocked) > 0 {
+		old, err := compile(previous)
+		if err != nil {
+			return errors.New("unsupported pre-rename schema, check indexes and constraints")
+		}
+		before, err := compare(ctx, tx, old, live)
+		if err != nil {
+			return err
+		}
+		if len(before.steps)+len(before.blocked) > 0 {
+			p = plan{blocked: []string{"rename requires the exact previous schema, apply other changes separately"}}
+		} else {
+			p = plan{steps: []step{{Kind: "rename", Table: rename.Table, Name: rename.To, From: rename.From,
+				statement: renameColumn(rename.Table, rename.From, rename.To)}}}
+		}
 	}
 	if op != "apply" {
 		p.report(out)
@@ -197,6 +247,11 @@ func undo(ctx context.Context, tx *sql.Tx, live catalog, out io.Writer) error {
 		case "column":
 			statement = "ALTER TABLE " + quote(s.Table) + " DROP COLUMN " + quote(s.Name)
 			check = "SELECT EXISTS(SELECT 1 FROM " + quote(s.Table) + " WHERE " + quote(s.Name) + " IS NOT NULL)"
+		case "rename":
+			if !allowed(s.From) {
+				return errors.New("invalid source column in migration history")
+			}
+			statement = renameColumn(s.Table, s.Name, s.From)
 		case "index":
 			statement = "DROP INDEX " + quote(s.Name)
 		default:
@@ -208,7 +263,7 @@ func undo(ctx context.Context, tx *sql.Tx, live catalog, out io.Writer) error {
 				return err
 			}
 			if hasData {
-				return fmt.Errorf("rollback refused to discard data in %s", s.Table)
+				return fmt.Errorf("%w in %s", ErrDataLoss, s.Table)
 			}
 		}
 		if _, err := tx.ExecContext(ctx, statement); err != nil {
@@ -233,4 +288,8 @@ func undo(ctx context.Context, tx *sql.Tx, live catalog, out io.Writer) error {
 	}
 	fmt.Fprintf(out, "Rolled back migration %d\n", id)
 	return nil
+}
+
+func renameColumn(table, old, next string) string {
+	return "ALTER TABLE " + quote(table) + " RENAME COLUMN " + quote(old) + " TO " + quote(next)
 }

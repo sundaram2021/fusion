@@ -186,6 +186,7 @@ func sorted[T any](m map[string]T) []string {
 type change struct {
 	sql                  string
 	Table, Column, Index string
+	From                 string `json:",omitempty"`
 }
 
 // plan only emits SQL for additive changes. All other differences are

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sundaram2021/fusionDB/internal/report"
 	"gopkg.in/yaml.v2"
 )
 
@@ -40,6 +41,10 @@ func Diff(previous, desired []byte, out io.Writer) error {
 		_, err = fmt.Fprintln(out, "No manifest changes")
 	} else {
 		sort.Strings(changes)
+		names := map[byte]string{'+': "add", '-': "remove", '~': "modify"}
+		for _, line := range changes {
+			report.Add(out, names[line[0]], line[2:])
+		}
 		_, err = fmt.Fprintln(out, strings.Join(changes, "\n"))
 	}
 	return err

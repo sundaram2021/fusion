@@ -1,0 +1,13 @@
+database: sqlite
+metadata:
+  name: shop
+spec:
+  charset: UTF8
+  tables:
+    - name: orders
+      columns:
+        - {name: id, type: INTEGER, primary_key: true}
+        - {name: total_cents, type: INTEGER}
+        - {name: tracking_code, renamed_from: reference, type: TEXT, nullable: true}
+      indexes:
+        - {name: orders_reference, columns: [tracking_code]}

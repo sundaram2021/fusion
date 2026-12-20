@@ -118,6 +118,7 @@ func TestPostgresLifecycle(t *testing.T) {
 			t.Fatalf("%s: %v, output %s", op, err, buf.String())
 		}
 	}
+	check("history", "", "No active", false)
 	check("plan", inventory, "CREATE TABLE", false)
 	check("diff", inventory, "CREATE TABLE", false)
 	check("drift", inventory, "CREATE TABLE", true)
@@ -125,6 +126,25 @@ func TestPostgresLifecycle(t *testing.T) {
 	check("apply", inventory, "No changes", false)
 	check("drift", inventory, "No changes", false)
 	exec("INSERT INTO public.products (sku,cost) VALUES ('a',1),('b',1)")
+	renamed := strings.ReplaceAll(strings.Replace(inventory, "name: cost,", "name: price, renamed_from: cost,", 1), "columns: [cost]", "columns: [price]")
+	check("plan", renamed, "RENAME COLUMN", false)
+	check("drift", renamed, "RENAME COLUMN", true)
+	check("apply", renamed, "RENAME COLUMN", false)
+	check("apply", renamed, "No changes", false)
+	check("drift", renamed, "No changes", false)
+	check("history", "", "applied", false)
+	var count int
+	if err := db.QueryRow("SELECT COUNT(*) FROM products WHERE price=1").Scan(&count); err != nil || count != 2 {
+		t.Fatal("renaming lost values", err)
+	}
+	check("rollback", "", "Rolled back", false)
+	check("drift", inventory, "No changes", false)
+	if err := db.QueryRow("SELECT COUNT(*) FROM products WHERE cost=1").Scan(&count); err != nil || count != 2 {
+		t.Fatal("undoing rename lost values", err)
+	}
+	mixed := strings.Replace(renamed, "      indexes:", "        - {name: note, type: TEXT, nullable: true}\n      indexes:", 1)
+	check("apply", mixed, "BLOCKED", true)
+	check("drift", inventory, "No changes", false)
 	next := strings.Replace(inventory, "      indexes:", "        - {name: notes, type: TEXT, nullable: true}\n      indexes:", 1)
 	// The failed unique index must also undo the preceding column addition.
 	check("apply", next+"        - {name: cost_unique, columns: [cost], unique: true}\n", "23505", true)

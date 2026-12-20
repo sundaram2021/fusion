@@ -53,6 +53,20 @@ Append this entry to the `columns` list, just above `indexes`.
 
 The final plan proposes adding `notes` again. Rollback reverses the latest applied revision in this database. It refuses to drop a populated table or a column with any non-null values. Changes to the tracked schema since that revision also prevent rollback.
 
+## Rename an indexed column
+
+Start with the original inventory manifest and database before adding `notes`. Copy the manifest to `prices.yaml`. Change the `cost` definition to `{name: price, renamed_from: cost, type: "DECIMAL(8, 2)"}` and the corresponding index column list to `[price]`. Keep the index name.
+
+```sh
+./fusion plan -f prices.yaml --json
+./fusion apply -f prices.yaml --yes
+./fusion history --json
+./fusion rollback --yes
+./fusion drift -f inventory.yaml
+```
+
+The server renames the existing column, preserving its values. Fusion checks the entire previous and desired schema. Use a separate revision for other changes. The rename and its journal entry commit in the same transaction.
+
 ## What Fusion manages
 
 - Each ordinary table needs one primary key column. Columns are required unless marked `nullable: true`. A new column on an existing table must be nullable and have no default.

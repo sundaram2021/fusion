@@ -1,4 +1,4 @@
-// Package postgres plans transactional, additive migrations of the public schema.
+// Package postgres plans transactional migrations of the public schema.
 package postgres
 
 import (
@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/lib/pq"
+	"github.com/sundaram2021/fusionDB/internal/manifest"
+	"github.com/sundaram2021/fusionDB/internal/report"
 )
 
 var (
@@ -40,7 +42,7 @@ type revision struct {
 // Run accepts a validated manifest. Rollback reads the latest revision instead.
 func Run(ctx context.Context, operation string, data []byte, target string, yes bool, out io.Writer) error {
 	write := operation == "apply" || operation == "rollback"
-	if !write && operation != "plan" && operation != "diff" && operation != "drift" {
+	if !write && operation != "plan" && operation != "diff" && operation != "drift" && operation != "history" {
 		return errors.New("unknown PostgreSQL operation")
 	}
 	if write && !yes {
@@ -48,7 +50,7 @@ func Run(ctx context.Context, operation string, data []byte, target string, yes 
 	}
 	var want schema
 	var err error
-	if operation != "rollback" {
+	if operation != "rollback" && operation != "history" {
 		want, err = desired(data)
 		if err != nil {
 			return err
@@ -85,6 +87,9 @@ func Run(ctx context.Context, operation string, data []byte, target string, yes 
 			return errors.New("another Fusion migration is running")
 		}
 	}
+	if operation == "history" {
+		return history(ctx, tx, out)
+	}
 	live, err := inspect(ctx, tx)
 	if err != nil {
 		return dbError(err)
@@ -93,14 +98,43 @@ func Run(ctx context.Context, operation string, data []byte, target string, yes 
 		return rollback(ctx, tx, live, out)
 	}
 	changes, blocked := plan(live, want)
+	rename, previous, err := manifest.Previous(data)
+	if err != nil {
+		return err
+	}
+	if rename != nil && len(live) > 0 && len(changes)+len(blocked) > 0 {
+		old, err := desired(previous)
+		if err != nil {
+			return errors.New("invalid pre-rename schema")
+		}
+		if steps, conflicts := plan(live, old); len(steps)+len(conflicts) > 0 {
+			changes = nil
+			blocked = []string{"rename requires the exact previous schema, apply other changes separately"}
+		} else {
+			changes = []change{{Table: rename.Table, Column: rename.To, From: rename.From,
+				sql: renameColumn(rename.Table, rename.From, rename.To)}}
+			blocked = nil
+		}
+	}
 	if len(changes)+len(blocked) == 0 {
 		fmt.Fprintln(out, "No changes.")
 		return nil
 	}
 	for _, c := range changes {
+		switch {
+		case c.From != "":
+			report.Add(out, "rename column", c.Table+"."+c.From+" to "+c.Column)
+		case c.Column != "":
+			report.Add(out, "add column", c.Table+"."+c.Column)
+		case c.Index != "":
+			report.Add(out, "create index", c.Table+"."+c.Index)
+		default:
+			report.Add(out, "create table", c.Table)
+		}
 		fmt.Fprintln(out, c.sql+";")
 	}
 	for _, reason := range blocked {
+		report.Block(out, reason)
 		fmt.Fprintln(out, "BLOCKED:", reason)
 	}
 	if operation == "drift" {
@@ -206,7 +240,12 @@ func rollback(ctx context.Context, tx *sql.Tx, live schema, out io.Writer) error
 		c := rev.Added[i]
 		table := relation(c.Table)
 		var ddl string
-		if c.Index != "" {
+		if c.From != "" {
+			if !identifier.MatchString(c.From) || !identifier.MatchString(c.Column) || live[c.Table].Columns[c.Column].Number == 0 {
+				return errChanged
+			}
+			ddl = renameColumn(c.Table, c.Column, c.From)
+		} else if c.Index != "" {
 			if !identifier.MatchString(c.Index) || live[c.Table].Indexes[c.Index].OID == 0 {
 				return errChanged
 			}
@@ -248,4 +287,43 @@ func rollback(ctx context.Context, tx *sql.Tx, live schema, out io.Writer) error
 	}
 	fmt.Fprintf(out, "Rolled back revision %d.\n", id)
 	return nil
+}
+
+func renameColumn(table, old, next string) string {
+	return "ALTER TABLE " + relation(table) + " RENAME COLUMN " + quote(old) + " TO " + quote(next)
+}
+
+func history(ctx context.Context, tx *sql.Tx, out io.Writer) error {
+	var exists bool
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT FROM pg_namespace WHERE nspname='fusion_meta')").Scan(&exists); err != nil {
+		return dbError(err)
+	}
+	if !exists {
+		return report.History(out, nil)
+	}
+	if err := journal(ctx, tx, false); err != nil {
+		return err
+	}
+	rows, err := tx.QueryContext(ctx, "SELECT id,record FROM fusion_meta.revisions ORDER BY id DESC LIMIT 50")
+	if err != nil {
+		return dbError(err)
+	}
+	defer rows.Close()
+	var entries []report.Revision
+	for rows.Next() {
+		var id int64
+		var raw []byte
+		if err := rows.Scan(&id, &raw); err != nil {
+			return dbError(err)
+		}
+		var rev revision
+		if json.Unmarshal(raw, &rev) != nil || len(rev.Added) == 0 {
+			return errors.New("invalid PostgreSQL revision")
+		}
+		entries = append(entries, report.Revision{ID: id, State: "applied", Steps: len(rev.Added)})
+	}
+	if err := rows.Err(); err != nil {
+		return dbError(err)
+	}
+	return report.History(out, entries)
 }

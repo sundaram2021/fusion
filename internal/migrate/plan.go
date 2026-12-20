@@ -12,6 +12,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/sundaram2021/fusionDB/internal/report"
 )
 
 const journal = "_fusion_history"
@@ -80,6 +82,7 @@ type step struct {
 	Kind      string
 	Table     string
 	Name      string
+	From      string `json:",omitempty"`
 	statement string
 }
 
@@ -96,15 +99,23 @@ func (p plan) report(out io.Writer) {
 	for _, s := range p.steps {
 		switch s.Kind {
 		case "table":
+			report.Add(out, "create table", s.Table)
 			fmt.Fprintf(out, "+ create table %s\n", s.Table)
 		case "column":
+			report.Add(out, "add column", s.Table+"."+s.Name)
 			fmt.Fprintf(out, "+ add column %s.%s\n", s.Table, s.Name)
+		case "rename":
+			name := s.Table + "." + s.From + " to " + s.Name
+			report.Add(out, "rename column", name)
+			fmt.Fprintln(out, "~ rename column", name)
 		case "index":
+			report.Add(out, "create index", s.Table+"."+s.Name)
 			fmt.Fprintf(out, "+ create index %s on %s\n", s.Name, s.Table)
 		}
 	}
 	sort.Strings(p.blocked)
 	for _, msg := range p.blocked {
+		report.Block(out, msg)
 		fmt.Fprintln(out, "! blocked:", msg)
 	}
 }

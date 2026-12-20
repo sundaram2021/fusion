@@ -1,6 +1,6 @@
 # Migrate an InnoDB schema
 
-Fusion can compare a YAML manifest to a live MySQL database and apply additive changes. Each changed table gets one DDL statement. MySQL commits DDL independently, so a migration across multiple tables can stop partway through. Fusion keeps a revision journal to resume the migration or undo completed steps.
+Fusion can compare a YAML manifest to a live MySQL database and apply additions or an explicit column rename. Each changed table gets one DDL statement. MySQL commits DDL independently, so a migration across multiple tables can stop partway through. Fusion keeps a revision journal to resume the migration or undo completed steps.
 
 ## Try the lifecycle
 
@@ -33,6 +33,20 @@ Append this entry at the end of the `columns` list, immediately above `indexes`.
 
 The final plan proposes adding `notes` again. The original table and its rows remain. Use `drift` in CI to get status 2 for pending changes, incompatible schema or an unfinished revision. Other errors return status 1.
 
+## Rename an indexed column
+
+Start with the original inventory manifest and database before adding `notes`. Copy the manifest to `prices.yaml`. Change the `cost` definition to `{name: price, renamed_from: cost, type: "DECIMAL(8, 2)"}` and the corresponding index column list to `[price]`. Keep the index name.
+
+```sh
+./fusion plan -f prices.yaml --json
+./fusion apply -f prices.yaml --yes
+./fusion history --json
+./fusion rollback --yes
+./fusion drift -f inventory.yaml
+```
+
+The server renames the existing column, preserving its values. Fusion checks the entire previous and desired schema. Use a separate revision for other changes. Use a server supporting `RENAME COLUMN`, such as MySQL 8.4. For a column that uses an inline unique index, declare the original index name explicitly in the new manifest.
+
 ## Recover an interrupted migration
 
 1. Run `plan` against the same database and manifest. Check for an unfinished revision, blocked differences or a MySQL error code.
@@ -47,7 +61,7 @@ Fusion accepts an interrupted revision only when the live tables match the recor
 - Use InnoDB with `utf8mb4`, a matching collation, one primary key per table and simple ASCII names. Supported changes create tables, append nullable columns without defaults and add named B-tree indexes. Timestamps and datetimes can default to `CURRENT_TIMESTAMP` on new tables.
 - Keep server settings, grants, comments, routines and data outside the manifest. They are outside drift checks. The [advanced sample](cmdControllers/mysql/mysql.yaml) covers offline validation. Partitioning, custom checks, foreign keys, triggers and destructive edits are outside the live adapter.
 - Use a trusted migration account with catalog visibility, table and index DDL permissions, `LOCK TABLES`, and read/write access to the reserved `_fusion_mysql_revisions` journal. Keep its contents private to that account. Fusion serializes writes with a database-specific named lock. Coordinate external DDL separately. Snapshots compare structure and cannot distinguish an identical table recreated outside Fusion.
-- Take a backup before applying changes. Rollback only reverses schema additions and does not restore data or reset counters. Table locks may block other sessions.
+- Take a backup before applying changes. Rollback reverses schema additions and explicit renames. It cannot restore deleted data or reset counters. Table locks may block other sessions.
 
 ## Integration test
 

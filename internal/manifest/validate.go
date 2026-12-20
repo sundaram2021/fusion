@@ -29,7 +29,13 @@ func Validate(data []byte) error {
 		return yamlError(err)
 	}
 
-	switch strings.ToLower(strings.TrimSpace(header.Database)) {
+	engine := strings.ToLower(strings.TrimSpace(header.Database))
+	if engine == "sqlite" || engine == "postgres" || engine == "postgresql" || engine == "mysql" {
+		if _, _, err := Previous(data); err != nil {
+			return err
+		}
+	}
+	switch engine {
 	case "mysql":
 		return check(data, func(name string, db mysql.Database) error {
 			db.Name = name

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sundaram2021/fusionDB/internal/report"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	driver "go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
@@ -52,7 +53,7 @@ func Run(ctx context.Context, operation string, data []byte, target string, yes 
 	if write && !yes {
 		return errors.New("MongoDB writes require --yes")
 	}
-	if !write && operation != "plan" && operation != "diff" && operation != "drift" {
+	if !write && operation != "plan" && operation != "diff" && operation != "drift" && operation != "history" {
 		return errors.New("unknown MongoDB operation")
 	}
 	name, err := databaseName(target)
@@ -60,7 +61,7 @@ func Run(ctx context.Context, operation string, data []byte, target string, yes 
 		return err
 	}
 	var want schema
-	if operation != "rollback" {
+	if operation != "rollback" && operation != "history" {
 		want, err = desired(data)
 		if err != nil {
 			return err
@@ -75,6 +76,9 @@ func Run(ctx context.Context, operation string, data []byte, target string, yes 
 	}
 	defer client.Disconnect(context.Background())
 	db := client.Database(name)
+	if operation == "history" {
+		return history(ctx, db, out)
+	}
 	if write {
 		release, err := lock(ctx, db)
 		if err != nil {
@@ -102,9 +106,11 @@ func Run(ctx context.Context, operation string, data []byte, target string, yes 
 		if s.Index != "" {
 			line += "." + s.Index
 		}
+		report.Add(out, s.Action, strings.TrimPrefix(line, s.Action+" "))
 		fmt.Fprintln(out, "+ "+line)
 	}
 	for _, msg := range blocked {
+		report.Block(out, msg)
 		fmt.Fprintln(out, "! blocked: "+msg)
 	}
 	if len(steps)+len(blocked) == 0 {
@@ -332,4 +338,35 @@ func lock(ctx context.Context, db *driver.Database) (func(), error) {
 		defer cancel()
 		_, _ = c.DeleteOne(ctx, bson.M{"_id": "lock", "token": token})
 	}, nil
+}
+
+func history(ctx context.Context, db *driver.Database, out io.Writer) error {
+	cursor, err := db.Collection(journal).Find(ctx, bson.M{"_id": bson.M{"$type": "long"}}, options.Find().SetSort(bson.D{{Key: "_id", Value: -1}}).SetLimit(50))
+	if err != nil {
+		return safe(err)
+	}
+	defer cursor.Close(ctx)
+	var entries []report.Revision
+	for cursor.Next(ctx) {
+		var rev revision
+		if err := cursor.Decode(&rev); err != nil {
+			return safe(err)
+		}
+		if rev.Before == nil || rev.After == nil {
+			return changed
+		}
+		steps, blocked := plan(rev.Before, rev.After)
+		if len(blocked) > 0 {
+			return changed
+		}
+		state := "applied"
+		if rev.Pending {
+			state = "pending"
+		}
+		entries = append(entries, report.Revision{ID: rev.ID, State: state, Steps: len(steps)})
+	}
+	if err := cursor.Err(); err != nil {
+		return safe(err)
+	}
+	return report.History(out, entries)
 }

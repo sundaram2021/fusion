@@ -97,12 +97,32 @@ func TestMySQLLifecycle(t *testing.T) {
 		}
 	}
 	base := example(t)
+	check("history", "", "No active", false)
 	check("plan", base, "CREATE TABLE", false)
 	check("drift", base, "CREATE TABLE", true)
 	check("apply", base, "Applied", false)
 	check("apply", base, "No changes", false)
 	check("drift", base, "No changes", false)
 	exec("INSERT INTO products (sku,cost) VALUES ('a',1),('b',1)")
+	renamed := strings.ReplaceAll(strings.Replace(base, "name: cost,", "name: price, renamed_from: cost,", 1), "columns: [cost]", "columns: [price]")
+	check("plan", renamed, "RENAME COLUMN", false)
+	check("drift", renamed, "RENAME COLUMN", true)
+	check("apply", renamed, "RENAME COLUMN", false)
+	check("apply", renamed, "No changes", false)
+	check("drift", renamed, "No changes", false)
+	check("history", "", "applied", false)
+	var count int
+	if err := db.QueryRow("SELECT COUNT(*) FROM products WHERE price=1").Scan(&count); err != nil || count != 2 {
+		t.Fatal("renaming lost values", err)
+	}
+	check("rollback", "", "Rolled back", false)
+	check("drift", base, "No changes", false)
+	if err := db.QueryRow("SELECT COUNT(*) FROM products WHERE cost=1").Scan(&count); err != nil || count != 2 {
+		t.Fatal("undoing rename lost values", err)
+	}
+	mixed := strings.Replace(renamed, "      indexes:", "        - {name: note, type: TEXT, nullable: true}\n      indexes:", 1)
+	check("apply", mixed, "BLOCKED", true)
+	check("drift", base, "No changes", false)
 	next := strings.Replace(base, "      indexes:", "        - {name: notes, type: TEXT, nullable: true}\n      indexes:", 1)
 	check("diff", next, "ADD COLUMN", false)
 	check("apply", next, "Applied", false)

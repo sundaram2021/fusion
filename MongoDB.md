@@ -22,7 +22,7 @@ The first plan should propose two changes.
 + create index orders.customer_reference
 ```
 
-Applying the same manifest again makes no schema changes. For CI, `drift` exits with 0 on a match, 2 on differences and 1 on errors.
+Use `./fusion history --json` to inspect active revisions. An interrupted revision remains `pending` with a count of verified steps. Applying the same manifest again makes no schema changes. For CI, `drift` exits with 0 on a match, 2 on differences and 1 on errors.
 
 ## Extend and undo a validator
 

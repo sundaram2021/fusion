@@ -9,12 +9,16 @@ import (
 	"io"
 	"reflect"
 	"strings"
+
+	"github.com/sundaram2021/fusionDB/internal/manifest"
+	"github.com/sundaram2021/fusionDB/internal/report"
 )
 
 type revision struct {
 	ID            int64  `json:"-"`
 	Status        string `json:"-"`
 	Before, After schema
+	Rename        *manifest.Rename `json:",omitempty"`
 }
 
 func latest(ctx context.Context, c *sql.Conn) (*revision, error) {
@@ -45,14 +49,14 @@ func latest(ctx context.Context, c *sql.Conn) (*revision, error) {
 	return &r, nil
 }
 
-func start(ctx context.Context, c *sql.Conn, before, after schema) (*revision, error) {
+func start(ctx context.Context, c *sql.Conn, before, after schema, rename *manifest.Rename) (*revision, error) {
 	_, err := c.ExecContext(ctx, "CREATE TABLE IF NOT EXISTS "+journal+` (
 		id BIGINT AUTO_INCREMENT PRIMARY KEY, phase VARCHAR(12) NOT NULL,
 		snapshot LONGTEXT NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Fusion MySQL journal v1'`)
 	if err != nil {
 		return nil, dbError(err)
 	}
-	r := &revision{Status: "applying", Before: before, After: after}
+	r := &revision{Status: "applying", Before: before, After: after, Rename: rename}
 	raw, err := json.Marshal(r)
 	if err != nil {
 		return nil, err
@@ -133,6 +137,14 @@ func rollback(ctx context.Context, c *sql.Conn, r *revision, live schema, out io
 	for i := len(done) - 1; i >= 0; i-- {
 		n := done[i]
 		old := r.Before[n]
+		if r.Rename != nil {
+			change := r.Rename
+			if !change.Valid() || change.Table != n || old == nil || len(done) != 1 || old.Columns[change.From].Type == "" || live[n].Columns[change.To].Type == "" {
+				return errDiverged
+			}
+			undo = append(undo, renameColumn(n, change.To, change.From))
+			continue
+		}
 		check := "SELECT EXISTS (SELECT 1 FROM " + q(n)
 		ddl := "DROP TABLE " + q(n)
 		if old != nil {
@@ -189,4 +201,35 @@ func rollback(ctx context.Context, c *sql.Conn, r *revision, live schema, out io
 	}
 	fmt.Fprintf(out, "Rolled back revision %d.\n", r.ID)
 	return nil
+}
+
+func history(ctx context.Context, c *sql.Conn, out io.Writer) error {
+	var entries []report.Revision
+	err := rows(ctx, c, "SELECT id,phase,snapshot FROM "+journal+" ORDER BY id DESC LIMIT 50", func(row *sql.Rows) error {
+		var entry report.Revision
+		var raw []byte
+		if err := row.Scan(&entry.ID, &entry.State, &raw); err != nil {
+			return dbError(err)
+		}
+		var rev revision
+		if json.Unmarshal(raw, &rev) != nil || rev.Before == nil || len(rev.After) == 0 {
+			return errDiverged
+		}
+		switch entry.State {
+		case "applying", "applied", "reverting":
+		default:
+			return errDiverged
+		}
+		for n, t := range rev.After {
+			if !reflect.DeepEqual(t, rev.Before[n]) {
+				entry.Steps++
+			}
+		}
+		entries = append(entries, entry)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	return report.History(out, entries)
 }

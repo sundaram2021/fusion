@@ -84,6 +84,7 @@ func TestMongoLifecycle(t *testing.T) {
 		}
 	}
 	base := example(t)
+	ok("history", "")
 	ok("plan", base)
 	ok("diff", base)
 	if !errors.Is(run("drift", base), ErrDrift) {
@@ -116,6 +117,7 @@ func TestMongoLifecycle(t *testing.T) {
 		t.Fatal("validator accepted incompatible existing rows")
 	}
 	ok("apply", add)
+	ok("history", "")
 	ok("drift", add)
 	if _, err := orders.UpdateOne(ctx, bson.D{}, bson.M{"$set": bson.M{"note": 123}}); err == nil {
 		t.Fatal("added field validator was skipped")
@@ -129,6 +131,7 @@ func TestMongoLifecycle(t *testing.T) {
 	if err := run("apply", fail); err == nil {
 		t.Fatal("accepted duplicate keys")
 	}
+	ok("history", "")
 	if !errors.Is(run("drift", base), ErrDrift) {
 		t.Fatal("unfinished change ignored")
 	}

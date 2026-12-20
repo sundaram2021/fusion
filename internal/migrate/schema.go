@@ -1,4 +1,4 @@
-// Package migrate implements additive SQLite migrations. All SQL is generated
+// Package migrate implements transactional SQLite migrations. All SQL is generated
 // from typed fields and an intentionally narrow grammar.
 package migrate
 

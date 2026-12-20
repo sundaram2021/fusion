@@ -23,6 +23,7 @@ type Table struct {
 
 // Column represents a column in a table.
 type Column struct {
+	RenamedFrom   string      `json:"renamed_from,omitempty" yaml:"renamed_from,omitempty"`
 	Unique        bool        `json:"unique,omitempty"`
 	Default       interface{} `json:"default,omitempty"`
 	Name          string      `json:"name"`

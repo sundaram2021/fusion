@@ -1,4 +1,4 @@
-// Package mysql plans and applies additive changes on MySQL and MariaDB.
+// Package mysql plans and applies schema changes on MySQL and MariaDB.
 package mysql
 
 import (
@@ -15,6 +15,8 @@ import (
 	"time"
 
 	driver "github.com/go-sql-driver/mysql"
+	"github.com/sundaram2021/fusionDB/internal/manifest"
+	"github.com/sundaram2021/fusionDB/internal/report"
 )
 
 var (
@@ -66,7 +68,7 @@ func dbError(err error) error {
 // when this private database handle and connection close, including on error.
 func Run(ctx context.Context, operation string, data []byte, target string, yes bool, out io.Writer) error {
 	write := operation == "apply" || operation == "rollback"
-	if !write && operation != "plan" && operation != "diff" && operation != "drift" {
+	if !write && operation != "plan" && operation != "diff" && operation != "drift" && operation != "history" {
 		return errors.New("unknown MySQL operation")
 	}
 	if write && !yes {
@@ -74,7 +76,7 @@ func Run(ctx context.Context, operation string, data []byte, target string, yes 
 	}
 	var want schema
 	var err error
-	if operation != "rollback" {
+	if operation != "rollback" && operation != "history" {
 		want, err = desired(data)
 		if err != nil {
 			return err
@@ -129,18 +131,64 @@ func Run(ctx context.Context, operation string, data []byte, target string, yes 
 	if err != nil {
 		return err
 	}
+	if operation == "history" {
+		if last == nil {
+			return report.History(out, nil)
+		}
+		return history(ctx, conn, out)
+	}
 	if operation == "rollback" {
 		return rollback(ctx, conn, last, live, out)
 	}
 	steps, blocked := plan(live, want)
+	rename, previous, err := manifest.Previous(data)
+	if err != nil {
+		return err
+	}
+	var changeName *manifest.Rename
+	if rename != nil && len(live) > 0 && len(steps)+len(blocked) > 0 {
+		old, err := desired(previous)
+		if err != nil {
+			return errors.New("invalid pre-rename schema")
+		}
+		if !reflect.DeepEqual(live, old) {
+			steps = nil
+			blocked = []string{"rename requires the exact previous schema, apply other changes separately"}
+		} else {
+			steps = []change{{rename.Table, renameColumn(rename.Table, rename.From, rename.To)}}
+			blocked = nil
+			changeName = rename
+		}
+	}
 	for _, step := range steps {
+		switch {
+		case changeName != nil:
+			report.Add(out, "rename column", rename.Table+"."+rename.From+" to "+rename.To)
+		case live[step.table] == nil:
+			report.Add(out, "create table", step.table)
+		default:
+			for _, name := range want[step.table].ColumnOrder {
+				if _, ok := live[step.table].Columns[name]; !ok {
+					report.Add(out, "add column", step.table+"."+name)
+				}
+			}
+			for _, name := range sorted(want[step.table].Indexes) {
+				if _, ok := live[step.table].Indexes[name]; !ok {
+					report.Add(out, "create index", step.table+"."+name)
+				}
+			}
+		}
 		fmt.Fprintln(out, step.sql+";")
 	}
 	for _, reason := range blocked {
+		report.Block(out, reason)
 		fmt.Fprintln(out, "BLOCKED:", reason)
 	}
 	pending := last != nil && last.Status != "applied"
 	if pending {
+		if !write {
+			report.Block(out, "unfinished MySQL revision")
+		}
 		fmt.Fprintf(out, "Unfinished MySQL revision %d (%s).\n", last.ID, last.Status)
 	}
 	if len(steps)+len(blocked) == 0 && !pending {
@@ -160,11 +208,14 @@ func Run(ctx context.Context, operation string, data []byte, target string, yes 
 		if last.Status != "applying" || !reflect.DeepEqual(last.After, want) {
 			return errors.New("finish the previous MySQL migration with the original manifest or roll it back")
 		}
+		if len(steps) > 0 && !reflect.DeepEqual(last.Rename, changeName) {
+			return errors.New("use the original column rename when resuming the migration")
+		}
 		if _, err := last.progress(live); err != nil {
 			return err
 		}
 	} else {
-		last, err = start(ctx, conn, live, want)
+		last, err = start(ctx, conn, live, want, changeName)
 		if err != nil {
 			return err
 		}
@@ -188,4 +239,8 @@ func Run(ctx context.Context, operation string, data []byte, target string, yes 
 	}
 	fmt.Fprintf(out, "Applied revision %d. Tables changed in this run: %d.\n", last.ID, len(steps))
 	return nil
+}
+
+func renameColumn(table, old, next string) string {
+	return "ALTER TABLE " + q(table) + " RENAME COLUMN " + q(old) + " TO " + q(next)
 }
