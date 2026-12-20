@@ -9,6 +9,8 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/sundaram2021/fusionDB/internal/manifest"
 	"github.com/sundaram2021/fusionDB/internal/migrate"
+	"github.com/sundaram2021/fusionDB/internal/mongo"
+	"github.com/sundaram2021/fusionDB/internal/mysql"
 	"github.com/sundaram2021/fusionDB/internal/postgres"
 )
 
@@ -16,7 +18,7 @@ func init() {
 	rootCmd.AddCommand(
 		migrationCmd("plan", "Preview changes without writing to the database"),
 		migrationCmd("diff", "Compare a manifest with the database or another manifest"),
-		migrationCmd("apply", "Apply an additive migration in a transaction"),
+		migrationCmd("apply", "Apply and record additive changes to a database"),
 		migrationCmd("drift", "Check whether the database matches a manifest (exit 2 on differences)"),
 		migrationCmd("rollback", "Undo the last migration if no data would be lost"),
 	)
@@ -61,16 +63,25 @@ func migrationCmd(op, description string) *cobra.Command {
 			if (op == "apply" || op == "rollback") && !yes {
 				return errors.New("write requires --yes. Review the plan first")
 			}
-			if strings.HasPrefix(target, "postgres://") || strings.HasPrefix(target, "postgresql://") {
-				return postgres.Run(cmd.Context(), op, data, target, yes, cmd.OutOrStdout())
+			// Select by URL scheme even for rollback, which has no manifest.
+			// Do not echo a target that may contain credentials.
+			run := migrate.Run
+			if scheme, _, ok := strings.Cut(target, "://"); ok {
+				switch scheme {
+				case "postgres", "postgresql":
+					run = postgres.Run
+				case "mysql":
+					run = mysql.Run
+				case "mongodb", "mongodb+srv":
+					run = mongo.Run
+				default:
+					return errors.New("expected a SQLite path, PostgreSQL, MySQL or MongoDB URL")
+				}
 			}
-			if strings.Contains(target, "://") {
-				return errors.New("live migrations require a SQLite path or PostgreSQL URL")
-			}
-			return migrate.Run(cmd.Context(), op, data, target, yes, cmd.OutOrStdout())
+			return run(cmd.Context(), op, data, target, yes, cmd.OutOrStdout())
 		},
 	}
-	c.Flags().StringVar(&target, "db", "", "SQLite path or PostgreSQL URL (defaults to FUSION_DB)")
+	c.Flags().StringVar(&target, "db", "", "SQLite path, PostgreSQL, MySQL or MongoDB URL (defaults to FUSION_DB)")
 	if op != "rollback" {
 		c.Flags().StringVarP(&desired, "file", "f", "", "desired YAML manifest")
 	}

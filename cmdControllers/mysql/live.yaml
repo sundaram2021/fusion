@@ -1,0 +1,16 @@
+database: mysql
+metadata:
+  name: inventory
+spec:
+  charset: utf8mb4
+  collation: utf8mb4_unicode_ci
+  engine: InnoDB
+  tables:
+    - name: products
+      columns:
+        - {name: id, type: BIGINT, primary_key: true, auto_increment: true}
+        - {name: sku, type: VARCHAR(60), unique: true}
+        - {name: cost, type: "DECIMAL(8, 2)"}
+        - {name: added, type: DATETIME, default: CURRENT_TIMESTAMP}
+      indexes:
+        - {name: by_cost, columns: [cost]}

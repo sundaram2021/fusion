@@ -38,10 +38,21 @@ func TestMigrationCLI(t *testing.T) {
 			}
 			actual = exit.ExitCode()
 		}
+		if strings.Contains(string(out), "private-test-password") {
+			t.Fatal("connection credential printed")
+		}
 		if actual != code || !strings.Contains(string(out), expected) {
 			t.Fatalf("%v: got %d %s, expected %d containing %q", args, actual, out, code, expected)
 		}
 	}
+	// Invalid targets must be dispatched to the right adapter and fail
+	// before a network connection. No argument may expose the password.
+	mysqlFile := filepath.Join("..", "cmdControllers", "mysql", "live.yaml")
+	mongoFile := filepath.Join("..", "examples", "mongo.yaml")
+	run(1, "expected mysql://", "plan", "-f", mysqlFile, "--db", "mysql://u:private-test-password@localhost/db?unsupported=true")
+	run(1, "system database", "rollback", "--yes", "--db", "mongodb://u:private-test-password@localhost/admin")
+	run(1, "explicit MongoDB", "plan", "-f", mongoFile, "--db", "mongodb+srv://u:private-test-password@localhost")
+	run(1, "expected a SQLite", "plan", "-f", mongoFile, "--db", "unknown://u:private-test-password@localhost")
 	run(0, "create table customers", "plan", "-f", desired)
 	run(0, "create index email_idx", "diff", "-f", desired)
 	run(0, "No manifest changes", "diff", "--from", desired, "-f", desired)

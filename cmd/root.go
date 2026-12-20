@@ -7,6 +7,8 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/sundaram2021/fusionDB/internal/migrate"
+	"github.com/sundaram2021/fusionDB/internal/mongo"
+	"github.com/sundaram2021/fusionDB/internal/mysql"
 	"github.com/sundaram2021/fusionDB/internal/postgres"
 )
 
@@ -26,7 +28,8 @@ var rootCmd = &cobra.Command{
 
 func Execute() {
 	if err := rootCmd.Execute(); err != nil {
-		if errors.Is(err, migrate.ErrDrift) || errors.Is(err, postgres.ErrDrift) {
+		if errors.Is(err, migrate.ErrDrift) || errors.Is(err, postgres.ErrDrift) ||
+			errors.Is(err, mysql.ErrDrift) || errors.Is(err, mongo.ErrDrift) {
 			os.Exit(2)
 		}
 		os.Exit(1)

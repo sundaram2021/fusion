@@ -6,8 +6,8 @@ Review database schema changes in Git, check the live database for drift and app
 | --- | --- | --- |
 | SQLite | Yes | [Try the shop example](#try-it-with-sqlite) |
 | PostgreSQL | Yes | [Public schema guide](PostgreSQL.md) |
-| MySQL | Yes | Offline only |
-| MongoDB | Yes | Offline only |
+| MySQL | Yes | [InnoDB guide](MySQL.md) |
+| MongoDB | Yes | [Validators and indexes](MongoDB.md) |
 
 ## Try it with SQLite
 
@@ -54,10 +54,23 @@ Both checks should print `No schema changes`. Running `apply` twice against an u
 | `plan -f desired.yaml --db TARGET` | Previews live changes and flags unsupported operations. A missing SQLite file is treated as empty and left untouched. |
 | `diff -f desired.yaml --db TARGET` | Shows the live plan against the target database. |
 | `drift -f desired.yaml --db TARGET` | Exits with code 0 on a match, 2 on differences and 1 on errors. |
-| `apply -f desired.yaml --db TARGET --yes` | Recomputes the plan in a transaction, applies additions and records the migration. |
+| `apply -f desired.yaml --db TARGET --yes` | Recomputes the live plan and records schema additions in the target database. |
 | `rollback --db TARGET --yes` | Reverses the latest recorded migration when its safety checks pass. |
 
-Set `FUSION_DB` to a SQLite file path or PostgreSQL URL to omit `--db`. For credentials, inject the URL through your environment. An explicit `--db` takes precedence. File-to-file comparisons ignore the environment. The older `create`, `get`, `push` and `run` commands remain disabled.
+Set `FUSION_DB` to a SQLite file path or a PostgreSQL, MySQL or MongoDB connection URL to omit `--db`. For credentials, inject the URL through your environment. An explicit `--db` takes precedence. File-to-file comparisons ignore the environment. The older `create`, `get`, `push` and `run` commands remain disabled.
+
+## Choose a live database
+
+For a first run, use an empty test database. Use a dedicated account and check the target before applying changes. Each command reads the current database again. A saved plan is not executed later.
+
+| Target | Start with | Change and recovery model |
+| --- | --- | --- |
+| SQLite file | [shop.yaml](examples/shop.yaml) | A write transaction protects the schema and history. |
+| `postgres://` or `postgresql://` | [Inventory example](PostgreSQL.md) | A transaction protects changes to the public schema. |
+| `mysql://` | [live.yaml](cmdControllers/mysql/live.yaml) | InnoDB changes commit per table. Resume a partial migration with the original manifest or roll it back. |
+| `mongodb://` or `mongodb+srv://` | [mongo.yaml](examples/mongo.yaml) | Fusion records each verified validator or index change. Review an interrupted revision and roll it back before applying another. |
+
+`rollback` takes its engine and destination from the target alone. It reverses the latest recorded schema change subject to the engine's safety checks. SQLite, PostgreSQL and MySQL refuse to remove populated columns or tables. MongoDB retains document values when reverting a validator and refuses to remove populated collections. Review the engine guide before using rollback on a shared database.
 
 ## How to write a manifest
 
@@ -76,7 +89,7 @@ spec:
 
 The top-level `database` selects the validator. `metadata.name` identifies the manifest. The connection target always comes from `--db` or `FUSION_DB`. SQL manifests require typed columns and primary keys. PostgreSQL and MySQL also require a collation. MongoDB uses `spec.collections` with named, typed document fields.
 
-See the complete [SQLite](cmdControllers/sqlite/sqlite.yaml), [PostgreSQL](cmdControllers/postgresql/postgres.yaml), [MySQL](cmdControllers/mysql/mysql.yaml) and [MongoDB](cmdControllers/mongodb/mongodb.yaml) validation examples. The advanced PostgreSQL example includes partitioning and other offline-only features. For a live PostgreSQL migration, use the [PostgreSQL guide](PostgreSQL.md).
+See the complete [SQLite](cmdControllers/sqlite/sqlite.yaml), [PostgreSQL](cmdControllers/postgresql/postgres.yaml), [MySQL](cmdControllers/mysql/mysql.yaml) and [MongoDB](cmdControllers/mongodb/mongodb.yaml) validation examples. The advanced PostgreSQL example includes partitioning and other offline-only features. Use the smaller live examples above to try each engine. The larger MySQL and MongoDB examples also contain offline-only features.
 
 ## Migration boundaries
 
@@ -90,8 +103,10 @@ Back up important databases and review `plan` before using `--yes`. A successful
 ## Development
 
 ```sh
-go test ./...
+go test -race ./...
 go vet ./...
 ```
 
-The tests exercise all four validation examples, offline comparisons, CLI exit codes, actual SQLite migrations, atomic failure recovery and rollback safeguards. The PostgreSQL guide covers the optional live integration test.
+The tests exercise all four validation examples, offline comparisons, CLI exit codes, actual SQLite migrations, atomic failure recovery and rollback safeguards.
+
+The SQLite tests use temporary files. To run the other lifecycle suites, use isolated local servers with permission to create disposable databases. See the integration sections in [PostgreSQL.md](PostgreSQL.md), [MySQL.md](MySQL.md) and [MongoDB.md](MongoDB.md) for the three test connection variables. If a variable is unset, that live suite skips and the offline tests still run.

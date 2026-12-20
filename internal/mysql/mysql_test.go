@@ -1,0 +1,136 @@
+package mysql
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+func example(t *testing.T) string {
+	t.Helper()
+	data, err := os.ReadFile("../../cmdControllers/mysql/live.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func TestPlan(t *testing.T) {
+	doc := example(t)
+	want, err := desired([]byte(doc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	changes, blocked := plan(schema{}, want)
+	if len(changes) != 1 || len(blocked) > 0 || !strings.Contains(changes[0].sql, "AUTO_INCREMENT PRIMARY KEY") {
+		t.Fatalf("unexpected plan: %v, %v", changes, blocked)
+	}
+	for _, pair := range [][2]string{{"BIGINT", "BIGINT); DROP TABLE t"}, {"sku", "bad name"}, {"CURRENT_TIMESTAMP", "now()"}, {"utf8mb4_unicode_ci", "utf8mb4_ci; select 1"}, {"by_cost", "primary"}, {"mysql", "sqlite"}, {"products", journal}} {
+		if _, err := desired([]byte(strings.Replace(doc, pair[0], pair[1], 1))); err == nil {
+			t.Errorf("accepted invalid %q", pair[1])
+		}
+	}
+}
+
+func TestConnectionAndWriteGuards(t *testing.T) {
+	for _, op := range []string{"apply", "rollback"} {
+		if err := Run(context.Background(), op, nil, "", false, io.Discard); err == nil || !strings.Contains(err.Error(), "--yes") {
+			t.Errorf("confirmation missing for %s", op)
+		}
+	}
+	for _, target := range []string{"mysql://user:secret%@localhost/test", "mysql://user:secret@localhost/test?multiStatements=true", "mysql://localhost/test", "mysql://user:secret@localhost/test/more"} {
+		if _, err := connect(target); err == nil || strings.Contains(err.Error(), "secret") {
+			t.Error("unsafe connection input or diagnostic")
+		}
+	}
+}
+
+func TestMySQLLifecycle(t *testing.T) {
+	target := os.Getenv("FUSION_TEST_MYSQL")
+	if target == "" {
+		t.Skip("set FUSION_TEST_MYSQL to a local test server URL")
+	}
+	u, err := url.Parse(target)
+	if err != nil || (u.Hostname() != "127.0.0.1" && u.Hostname() != "localhost" && u.Hostname() != "::1") {
+		t.Fatal("expected local MySQL test URL")
+	}
+	admin, err := connect(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close()
+	n := fmt.Sprintf("fusion_test_%d", time.Now().UnixNano())
+	if _, err := admin.Exec("CREATE DATABASE " + q(n)); err != nil {
+		t.Fatal(dbError(err))
+	}
+	defer func() {
+		if _, err := admin.Exec("DROP DATABASE " + q(n)); err != nil {
+			t.Error(dbError(err))
+		}
+	}()
+	u.Path = "/" + n
+	u.RawPath = ""
+	db, err := connect(u.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	exec := func(stmt string) {
+		t.Helper()
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatal(dbError(err))
+		}
+	}
+	check := func(op, doc, contains string, fail bool) {
+		t.Helper()
+		var out bytes.Buffer
+		err := Run(context.Background(), op, []byte(doc), u.String(), true, &out)
+		if (err != nil) != fail || !strings.Contains(out.String()+fmt.Sprint(err), contains) || (op == "drift" && fail && !errors.Is(err, ErrDrift)) {
+			t.Fatalf("%s: %v, output %s", op, err, out.String())
+		}
+	}
+	base := example(t)
+	check("plan", base, "CREATE TABLE", false)
+	check("drift", base, "CREATE TABLE", true)
+	check("apply", base, "Applied", false)
+	check("apply", base, "No changes", false)
+	check("drift", base, "No changes", false)
+	exec("INSERT INTO products (sku,cost) VALUES ('a',1),('b',1)")
+	next := strings.Replace(base, "      indexes:", "        - {name: notes, type: TEXT, nullable: true}\n      indexes:", 1)
+	check("diff", next, "ADD COLUMN", false)
+	check("apply", next, "Applied", false)
+	exec("ALTER TABLE products ADD COLUMN outside TEXT")
+	check("drift", next, "BLOCKED", true)
+	check("rollback", "", "differs", true)
+	check("apply", next, "BLOCKED", true)
+	exec("ALTER TABLE products DROP COLUMN outside")
+	exec("UPDATE products SET notes='keep'")
+	check("rollback", "", "discard data", true)
+	exec("UPDATE products SET notes=NULL")
+	check("rollback", "", "Rolled back", false)
+	check("drift", base, "No changes", false)
+	// The first table commits before the second fails on duplicate values.
+	// Only an exact prefix can be resumed or undone.
+	partial := base + "        - {name: unique_cost, columns: [cost], unique: true}\n    - name: archive\n      columns:\n        - {name: id, type: INT, primary_key: true}\n"
+	check("apply", partial, "partial revision", true)
+	check("apply", base, "BLOCKED", true)
+	check("drift", partial, "Unfinished", true)
+	check("rollback", "", "Rolled back", false)
+	check("drift", base, "No changes", false)
+	check("apply", partial, "partial revision", true)
+	exec("UPDATE products SET cost=2 WHERE sku='b'")
+	check("apply", partial, "Applied", false)
+	check("drift", partial, "No changes", false)
+	check("rollback", "", "Rolled back", false)
+	check("rollback", "", "discard data", true)
+	exec("DELETE FROM products")
+	check("rollback", "", "Rolled back", false)
+	check("rollback", "", "no MySQL revision", true)
+}
