@@ -1,0 +1,16 @@
+database: mongodb
+metadata:
+  name: shop
+spec:
+  engine: MongoDB
+  collections:
+    - name: orders
+      documents:
+        - customer: {type: String, required: true}
+        - reference: {type: String, required: true}
+        - total: {type: Decimal}
+        - tracking_code: {type: String, required: true}
+      indexes:
+        - name: customer_reference
+          fields: [customer, reference]
+          unique: true

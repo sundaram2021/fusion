@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sundaram2021/fusionDB/internal/report"
 )
 
 func example(t *testing.T) string {
@@ -100,7 +102,29 @@ func TestMySQLLifecycle(t *testing.T) {
 	check("history", "", "No active", false)
 	check("plan", base, "CREATE TABLE", false)
 	check("drift", base, "CREATE TABLE", true)
+	review := report.New("plan")
+	doc := []byte(base)
+	if err := Run(context.Background(), "plan", doc, u.String(), false, review); err != nil || review.PlanID == "" {
+		t.Fatalf("plan: %+v %v", review, err)
+	}
+	approved, err := report.WithReview(context.Background(), review.PlanID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Run(approved, "apply", append(doc, '\n'), u.String(), true, report.New("apply")); !errors.Is(err, report.ErrStale) {
+		t.Fatalf("accepted altered manifest: %v", err)
+	}
 	check("apply", base, "Applied", false)
+	if err := Run(approved, "apply", doc, u.String(), true, report.New("apply")); !errors.Is(err, report.ErrStale) {
+		t.Fatal("approved plan should be stale after apply", err)
+	}
+	rollbackCtx, err := report.WithRevision(context.Background(), 999)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Run(rollbackCtx, "rollback", nil, u.String(), true, report.New("rollback")); !errors.Is(err, report.ErrRevision) {
+		t.Fatal("rolled back unexpected revision", err)
+	}
 	check("apply", base, "No changes", false)
 	check("drift", base, "No changes", false)
 	exec("INSERT INTO products (sku,cost) VALUES ('a',1),('b',1)")

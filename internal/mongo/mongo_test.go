@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sundaram2021/fusionDB/internal/report"
+
 	"go.mongodb.org/mongo-driver/v2/bson"
 	driver "go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
@@ -93,7 +95,31 @@ func TestMongoLifecycle(t *testing.T) {
 	if c, e := db.ListCollectionNames(ctx, bson.D{}); e != nil || len(c) > 0 {
 		t.Fatalf("read-only operations wrote to the database: %v %v", c, e)
 	}
-	ok("apply", base)
+	review := report.New("plan")
+	doc := []byte(base)
+	if err := Run(context.Background(), "plan", doc, u.String(), false, review); err != nil || review.PlanID == "" {
+		t.Fatalf("plan: %+v %v", review, err)
+	}
+	approved, err := report.WithReview(context.Background(), review.PlanID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Run(approved, "apply", append(doc, '\n'), u.String(), true, report.New("apply")); !errors.Is(err, report.ErrStale) {
+		t.Fatalf("accepted altered manifest: %v", err)
+	}
+	if err := Run(approved, "apply", doc, u.String(), true, report.New("apply")); err != nil {
+		t.Fatal(err)
+	}
+	if err := Run(approved, "apply", doc, u.String(), true, report.New("apply")); !errors.Is(err, report.ErrStale) {
+		t.Fatal("approved plan should be stale after apply", err)
+	}
+	rollbackCtx, err := report.WithRevision(context.Background(), 999)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Run(rollbackCtx, "rollback", nil, u.String(), true, report.New("rollback")); !errors.Is(err, report.ErrRevision) {
+		t.Fatal("rolled back unexpected revision", err)
+	}
 	ok("apply", base)
 	ok("drift", base)
 	orders := db.Collection("orders")
@@ -119,6 +145,52 @@ func TestMongoLifecycle(t *testing.T) {
 	ok("apply", add)
 	ok("history", "")
 	ok("drift", add)
+	required := strings.Replace(add, "note: {type: String}", "note: {type: String, required: true}", 1)
+	blocked := report.New("plan")
+	if err := Run(ctx, "plan", []byte(required), u.String(), false, blocked); err != nil || len(blocked.Blocked) == 0 || blocked.PlanID != "" {
+		t.Fatal("preflight missed missing field", err, blocked)
+	}
+	bf := Backfill{Collection: "orders", From: "reference", To: "note"}
+	preview := report.New("backfill")
+	if err := bf.Run(ctx, u.String(), false, preview); err != nil || preview.Documents == nil || *preview.Documents != 1 || preview.PlanID == "" {
+		t.Fatal(err, preview)
+	}
+	if err := bf.Run(ctx, u.String(), true, preview); err == nil {
+		t.Fatal("unreviewed backfill")
+	}
+	accepted, err := report.WithReview(ctx, preview.PlanID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bf.Run(accepted, u.String(), true, report.New("backfill")); err != nil {
+		t.Fatal(err)
+	}
+	if err := bf.Run(accepted, u.String(), true, report.New("backfill")); !errors.Is(err, report.ErrStale) {
+		t.Fatal("replayed stale approval", err)
+	}
+	retry := report.New("backfill")
+	if err := bf.Run(ctx, u.String(), false, retry); err != nil || retry.Documents == nil || *retry.Documents != 0 {
+		t.Fatal(err, retry)
+	}
+	if n, err := orders.CountDocuments(ctx, bson.M{"reference": "a", "note": "a"}); err != nil || n != 1 {
+		t.Fatal("backfill lost data", err)
+	}
+	ok("apply", required)
+	ok("drift", required)
+	if _, err := orders.InsertOne(ctx, bson.M{"customer": "x", "reference": "b"}); err == nil {
+		t.Fatal("required validator ineffective")
+	}
+	ok("rollback", "")
+	ok("drift", add)
+	if _, err := orders.UpdateOne(ctx, bson.D{}, bson.M{"$set": bson.M{"note": "conflict"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := bf.Run(ctx, u.String(), false, report.New("backfill")); err == nil {
+		t.Fatal("accepted conflicting destination")
+	}
+	if _, err := orders.UpdateOne(ctx, bson.D{}, bson.M{"$unset": bson.M{"note": ""}}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := orders.UpdateOne(ctx, bson.D{}, bson.M{"$set": bson.M{"note": 123}}); err == nil {
 		t.Fatal("added field validator was skipped")
 	}

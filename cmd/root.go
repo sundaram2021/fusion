@@ -48,6 +48,8 @@ func withReport(c *cobra.Command, execute func(*cobra.Command, io.Writer, *repor
 		switch {
 		case isDrift(err):
 			result.Status = "drift"
+		case errors.Is(err, report.ErrBlocked):
+			result.Status = "blocked"
 		case err != nil:
 			result.Status = "error"
 		case len(result.Blocked) > 0:

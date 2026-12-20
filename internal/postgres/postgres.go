@@ -116,10 +116,6 @@ func Run(ctx context.Context, operation string, data []byte, target string, yes 
 			blocked = nil
 		}
 	}
-	if len(changes)+len(blocked) == 0 {
-		fmt.Fprintln(out, "No changes.")
-		return nil
-	}
 	for _, c := range changes {
 		switch {
 		case c.From != "":
@@ -136,6 +132,13 @@ func Run(ctx context.Context, operation string, data []byte, target string, yes 
 	for _, reason := range blocked {
 		report.Block(out, reason)
 		fmt.Fprintln(out, "BLOCKED:", reason)
+	}
+	if err := report.Review(ctx, out, operation, "postgresql", target, data, live, len(blocked) > 0); err != nil {
+		return err
+	}
+	if len(changes)+len(blocked) == 0 {
+		fmt.Fprintln(out, "No changes.")
+		return nil
 	}
 	if operation == "drift" {
 		return ErrDrift
@@ -214,6 +217,9 @@ func rollback(ctx context.Context, tx *sql.Tx, live schema, out io.Writer) error
 	}
 	if err != nil {
 		return dbError(err)
+	}
+	if err := report.CheckRevision(ctx, id); err != nil {
+		return err
 	}
 	var rev revision
 	if json.Unmarshal(raw, &rev) != nil || len(rev.Added) == 0 || !reflect.DeepEqual(live, rev.After) {

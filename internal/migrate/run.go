@@ -2,6 +2,7 @@ package migrate
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -23,6 +24,10 @@ var ErrDataLoss = errors.New("rollback refused to discard data")
 // Run holds one snapshot from inspection through verification. Writable
 // transactions acquire SQLite's writer reservation before computing the plan.
 func Run(ctx context.Context, op string, data []byte, target string, yes bool, out io.Writer) error {
+	return run(ctx, op, data, target, yes, out, nil)
+}
+
+func run(ctx context.Context, op string, data []byte, target string, yes bool, out io.Writer, retire *retirement) error {
 	write := op == "apply" || op == "rollback"
 	if !write && op != "plan" && op != "diff" && op != "drift" && op != "history" {
 		return errors.New("unknown SQLite operation")
@@ -38,7 +43,19 @@ func Run(ctx context.Context, op string, data []byte, target string, yes bool, o
 			return err
 		}
 	}
-	dsn, err := connection(target, op)
+	mode := op
+	if retire != nil && write {
+		mode = "retire"
+	} else if op == "apply" && report.Approved(ctx) {
+		// Reject stale creation approvals before SQLite can create an empty
+		// file. Repeat under the writer reservation in case a creator raced us.
+		if _, err := os.Stat(target); os.IsNotExist(err) {
+			if err := report.Review(ctx, out, op, "sqlite", target, data, fmt.Sprintf("%x", sha256.Sum256(nil)), false); err != nil {
+				return err
+			}
+		}
+	}
+	dsn, err := connection(target, mode)
 	if err != nil {
 		return err
 	}
@@ -77,7 +94,11 @@ func Run(ctx context.Context, op string, data []byte, target string, yes bool, o
 			if json.Unmarshal(payload, &steps) != nil || len(steps) == 0 {
 				return errors.New("invalid migration history")
 			}
-			entries = append(entries, report.Revision{ID: id, State: "applied", Steps: len(steps)})
+			state := "applied"
+			if steps[len(steps)-1].Kind == "retire" {
+				state = "archived"
+			}
+			entries = append(entries, report.Revision{ID: id, State: state, Steps: len(steps)})
 		}
 		if err := rows.Err(); err != nil {
 			return err
@@ -95,7 +116,17 @@ func Run(ctx context.Context, op string, data []byte, target string, yes bool, o
 	if err != nil {
 		return err
 	}
-	if rename != nil && len(live.objects) > 0 && len(p.steps)+len(p.blocked) > 0 {
+	var reviewState any = live.hash
+	if retire != nil {
+		if rename != nil {
+			return errors.New("remove renamed_from before retiring a column")
+		}
+		p, err = retirePlan(ctx, tx, retire.prior, desired, live)
+		if err != nil {
+			return err
+		}
+		reviewState = []any{live.hash, "retire", retire.prior}
+	} else if rename != nil && len(live.objects) > 0 && len(p.steps)+len(p.blocked) > 0 {
 		old, err := compile(previous)
 		if err != nil {
 			return errors.New("unsupported pre-rename schema, check indexes and constraints")
@@ -113,6 +144,11 @@ func Run(ctx context.Context, op string, data []byte, target string, yes bool, o
 	}
 	if op != "apply" {
 		p.report(out)
+	}
+	if err := report.Review(ctx, out, op, "sqlite", target, data, reviewState, len(p.blocked) > 0); err != nil {
+		return err
+	}
+	if op != "apply" {
 		if op == "drift" && (len(p.steps) > 0 || len(p.blocked) > 0) {
 			return ErrDrift
 		}
@@ -125,6 +161,13 @@ func Run(ctx context.Context, op string, data []byte, target string, yes bool, o
 	if len(p.steps) == 0 {
 		p.report(out)
 		return nil
+	}
+	if retire != nil {
+		// A separate reader sees exactly the pre-migration contents while our
+		// BEGIN IMMEDIATE reservation excludes all other writers.
+		if err := snapshot(ctx, target, retire.archive, live.hash); err != nil {
+			return err
+		}
 	}
 	for _, s := range p.steps {
 		if _, err := tx.ExecContext(ctx, s.statement); err != nil {
@@ -181,6 +224,9 @@ func connection(target, op string) (string, error) {
 		return "", errors.New("SQLite target must be a regular file")
 	}
 	if os.IsNotExist(err) && op != "apply" {
+		if op == "retire" {
+			return "", errors.New("no database for retirement")
+		}
 		if op == "rollback" {
 			return "", errors.New("no database to roll back")
 		}
@@ -188,7 +234,7 @@ func connection(target, op string) (string, error) {
 		return ":memory:", nil
 	}
 	q := url.Values{"mode": {"ro"}, "_foreign_keys": {"on"}, "_busy_timeout": {"5000"}}
-	if op == "apply" || op == "rollback" {
+	if op == "apply" || op == "rollback" || op == "retire" {
 		q.Set("mode", "rw")
 		if op == "apply" && os.IsNotExist(err) {
 			q.Set("mode", "rwc")
@@ -227,6 +273,9 @@ func undo(ctx context.Context, tx *sql.Tx, live catalog, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if err := report.CheckRevision(ctx, id); err != nil {
+		return err
+	}
 	if live.hash != after {
 		return errors.New("schema changed since migration. Rollback refused")
 	}
@@ -247,6 +296,8 @@ func undo(ctx context.Context, tx *sql.Tx, live catalog, out io.Writer) error {
 		case "column":
 			statement = "ALTER TABLE " + quote(s.Table) + " DROP COLUMN " + quote(s.Name)
 			check = "SELECT EXISTS(SELECT 1 FROM " + quote(s.Table) + " WHERE " + quote(s.Name) + " IS NOT NULL)"
+		case "retire", "retire index":
+			return errors.New("retirement requires restoring its archive to a new database. In-place rollback refused")
 		case "rename":
 			if !allowed(s.From) {
 				return errors.New("invalid source column in migration history")

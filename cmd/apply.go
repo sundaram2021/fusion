@@ -20,7 +20,7 @@ func init() {
 	rootCmd.AddCommand(
 		migrationCmd("plan", "Preview changes without writing to the database"),
 		migrationCmd("diff", "Compare a manifest with the database or another manifest"),
-		migrationCmd("apply", "Apply and record schema additions or an explicit column rename"),
+		migrationCmd("apply", "Apply and record reviewed schema changes"),
 		migrationCmd("drift", "Check whether the database matches a manifest (exit 2 on differences)"),
 		migrationCmd("history", "List up to 50 active migration revisions, newest first"),
 		migrationCmd("rollback", "Undo the last migration if no data would be lost"),
@@ -28,8 +28,9 @@ func init() {
 }
 
 func migrationCmd(op, description string) *cobra.Command {
-	var target, desired, from string
-	var yes bool
+	var target, desired, from, expected, retireFrom, archive string
+	var yes, check bool
+	var expectedRevision int64
 	c := &cobra.Command{
 		Use: op, Short: description, Args: cobra.NoArgs, SilenceUsage: true,
 	}
@@ -86,7 +87,33 @@ func migrationCmd(op, description string) *cobra.Command {
 				return errors.New("expected a SQLite path, PostgreSQL, MySQL or MongoDB URL")
 			}
 		}
-		return run(cmd.Context(), op, data, target, yes, out)
+		if cmd.Flags().Changed("expect-plan") && expected == "" {
+			return errors.New("--expect-plan cannot be empty")
+		}
+		ctx, err := report.WithReview(cmd.Context(), expected, check)
+		if err != nil {
+			return err
+		}
+		if cmd.Flags().Changed("expect-revision") {
+			ctx, err = report.WithRevision(ctx, expectedRevision)
+			if err != nil {
+				return err
+			}
+		}
+		if cmd.Flags().Changed("retire-from") || cmd.Flags().Changed("archive") {
+			if result.Engine != "sqlite" || retireFrom == "" {
+				return errors.New("retirement requires a SQLite database and --retire-from")
+			}
+			if op == "apply" && (expected == "" || archive == "") {
+				return errors.New("retirement requires --expect-plan and --archive")
+			}
+			prior, err := os.ReadFile(retireFrom)
+			if err != nil {
+				return fmt.Errorf("read prior manifest: %w", err)
+			}
+			return migrate.Retire(ctx, op, data, target, yes, out, prior, archive)
+		}
+		return run(ctx, op, data, target, yes, out)
 	}
 	c.Flags().StringVar(&target, "db", "", "SQLite path, PostgreSQL, MySQL or MongoDB URL (defaults to FUSION_DB)")
 	if op != "rollback" && op != "history" {
@@ -97,6 +124,19 @@ func migrationCmd(op, description string) *cobra.Command {
 	}
 	if op == "apply" || op == "rollback" {
 		c.Flags().BoolVar(&yes, "yes", false, "confirm database changes")
+	}
+	if op == "plan" || op == "apply" {
+		c.Flags().StringVar(&retireFrom, "retire-from", "", "SQLite only: prior manifest for retiring one nullable column")
+	}
+	if op == "plan" {
+		c.Flags().BoolVar(&check, "check", false, "exit with status 1 when the plan is blocked")
+	}
+	if op == "apply" {
+		c.Flags().StringVar(&expected, "expect-plan", "", "require the reviewed plan ID before writing")
+		c.Flags().StringVar(&archive, "archive", "", "new SQLite backup path required for retirement")
+	}
+	if op == "rollback" {
+		c.Flags().Int64Var(&expectedRevision, "expect-revision", 0, "require this revision to be the latest")
 	}
 	return withReport(c, execute)
 }

@@ -104,6 +104,13 @@ func (p plan) report(out io.Writer) {
 		case "column":
 			report.Add(out, "add column", s.Table+"."+s.Name)
 			fmt.Fprintf(out, "+ add column %s.%s\n", s.Table, s.Name)
+		case "retire", "retire index":
+			label := "archive and remove column"
+			if s.Kind == "retire index" {
+				label = "remove index"
+			}
+			report.Add(out, label, s.Table+"."+s.Name)
+			fmt.Fprintln(out, "-", label, s.Table+"."+s.Name)
 		case "rename":
 			name := s.Table + "." + s.From + " to " + s.Name
 			report.Add(out, "rename column", name)

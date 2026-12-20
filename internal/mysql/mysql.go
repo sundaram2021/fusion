@@ -191,6 +191,9 @@ func Run(ctx context.Context, operation string, data []byte, target string, yes 
 		}
 		fmt.Fprintf(out, "Unfinished MySQL revision %d (%s).\n", last.ID, last.Status)
 	}
+	if err := report.Review(ctx, out, operation, "mysql", target, data, live, len(blocked) > 0 || pending); err != nil {
+		return err
+	}
 	if len(steps)+len(blocked) == 0 && !pending {
 		fmt.Fprintln(out, "No changes.")
 		return nil

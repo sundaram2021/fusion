@@ -19,6 +19,8 @@ type Revision struct {
 }
 
 type Result struct {
+	Documents *int64     `json:"documents,omitempty"`
+	PlanID    string     `json:"plan_id,omitempty"`
 	Operation string     `json:"operation"`
 	Engine    string     `json:"engine,omitempty"`
 	Status    string     `json:"status"`

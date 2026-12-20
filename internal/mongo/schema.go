@@ -168,16 +168,21 @@ func plan(live, want schema) ([]change, []string) {
 			if prev.UUID != c.UUID && c.UUID != "" {
 				blocked = append(blocked, "collection identity changed for "+name)
 			}
-			ok := true
+			ok, tighten := true, false
 			for key, f := range prev.Fields {
-				if c.Fields[key] != f {
+				next := c.Fields[key]
+				if !f.Required && next.Required && next.Type == f.Type {
+					tighten = true
+					continue
+				}
+				if next != f {
 					ok = false
 					break
 				}
 			}
 			if !ok {
 				blocked = append(blocked, "existing field changed or removed in "+name)
-			} else if len(prev.Fields) != len(c.Fields) {
+			} else if tighten || len(prev.Fields) != len(c.Fields) {
 				steps = append(steps, change{extend, name, ""})
 			}
 		}

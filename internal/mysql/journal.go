@@ -111,6 +111,9 @@ func rollback(ctx context.Context, c *sql.Conn, r *revision, live schema, out io
 	if r == nil {
 		return errors.New("no MySQL revision to roll back")
 	}
+	if err := report.CheckRevision(ctx, r.ID); err != nil {
+		return err
+	}
 	done, err := r.progress(live)
 	if err != nil {
 		return err

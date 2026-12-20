@@ -49,6 +49,9 @@ func databaseName(target string) (string, error) {
 
 // Run receives a validated manifest for every operation except rollback.
 func Run(ctx context.Context, operation string, data []byte, target string, yes bool, out io.Writer) error {
+	return run(ctx, operation, data, target, yes, out, nil)
+}
+func run(ctx context.Context, operation string, data []byte, target string, yes bool, out io.Writer, b *Backfill) error {
 	write := operation == "apply" || operation == "rollback"
 	if write && !yes {
 		return errors.New("MongoDB writes require --yes")
@@ -61,7 +64,7 @@ func Run(ctx context.Context, operation string, data []byte, target string, yes 
 		return err
 	}
 	var want schema
-	if operation != "rollback" && operation != "history" {
+	if b == nil && operation != "rollback" && operation != "history" {
 		want, err = desired(data)
 		if err != nil {
 			return err
@@ -97,9 +100,27 @@ func Run(ctx context.Context, operation string, data []byte, target string, yes 
 	if operation == "rollback" {
 		return undo(ctx, db, live, rev, out)
 	}
+	if b != nil {
+		return b.copy(ctx, db, live, rev, operation, target, out)
+	}
 	steps, blocked := plan(live, want)
 	if rev != nil && rev.Pending {
 		blocked = append(blocked, "unfinished migration. Review and roll back before applying more changes")
+	}
+	if len(blocked) == 0 && (operation == "plan" || write) {
+		// Existing documents also have to satisfy new rules. MongoDB normally
+		// checks only future inserts and updates when installing a validator.
+		for _, s := range steps {
+			if s.Action == extend {
+				bad, err := db.Collection(s.Name).CountDocuments(ctx, bson.M{"$nor": bson.A{validator(want[s.Name].Fields)}}, options.Count().SetLimit(1))
+				if err != nil {
+					return safe(err)
+				}
+				if bad != 0 {
+					blocked = append(blocked, fmt.Sprintf("existing documents in %s fail the new validator", s.Name))
+				}
+			}
+		}
 	}
 	for _, s := range steps {
 		line := s.Action + " " + s.Name
@@ -112,6 +133,9 @@ func Run(ctx context.Context, operation string, data []byte, target string, yes 
 	for _, msg := range blocked {
 		report.Block(out, msg)
 		fmt.Fprintln(out, "! blocked: "+msg)
+	}
+	if err := report.Review(ctx, out, operation, "mongodb", target, data, live, len(blocked) > 0); err != nil {
+		return err
 	}
 	if len(steps)+len(blocked) == 0 {
 		fmt.Fprintln(out, "No schema changes")
@@ -127,19 +151,6 @@ func Run(ctx context.Context, operation string, data []byte, target string, yes 
 		return errors.New("incompatible changes. No schema changes applied")
 	}
 
-	// Existing documents also have to satisfy new rules. MongoDB normally
-	// checks only future inserts and updates when installing a validator.
-	for _, s := range steps {
-		if s.Action == extend {
-			bad, err := db.Collection(s.Name).CountDocuments(ctx, bson.M{"$nor": bson.A{validator(want[s.Name].Fields)}}, options.Count().SetLimit(1))
-			if err != nil {
-				return safe(err)
-			}
-			if bad != 0 {
-				return fmt.Errorf("existing documents in %s fail the new validator", s.Name)
-			}
-		}
-	}
 	// ObjectIDs from separate CLI processes are not ordered within a second.
 	id := int64(1)
 	if rev != nil {
@@ -276,6 +287,9 @@ func checkpoint(ctx context.Context, db *driver.Database, r *revision, s change,
 func undo(ctx context.Context, db *driver.Database, live schema, r *revision, out io.Writer) error {
 	if r == nil {
 		return errors.New("no MongoDB migration to roll back")
+	}
+	if err := report.CheckRevision(ctx, r.ID); err != nil {
+		return err
 	}
 	if !reflect.DeepEqual(live, r.After) {
 		return changed
