@@ -1,0 +1,50 @@
+[
+  {
+    "writers": 64,
+    "acknowledged_before": 36399,
+    "in_flight_committed": 2,
+    "acknowledged_after": 47043,
+    "mismatches": 0,
+    "engine": "postgresql",
+    "version": "17.5",
+    "nodes": 2,
+    "rows": 1000000,
+    "replication": "synchronous remote_apply",
+    "promotion_ms": 212,
+    "verified_apply_ms": 1358,
+    "stale_rejected": true,
+    "rollback": true
+  },
+  {
+    "writers": 64,
+    "acknowledged_before": 37850,
+    "in_flight_committed": 17,
+    "acknowledged_after": 45972,
+    "mismatches": 0,
+    "engine": "postgresql",
+    "version": "17.5",
+    "nodes": 2,
+    "rows": 1000000,
+    "replication": "synchronous remote_apply",
+    "promotion_ms": 225,
+    "verified_apply_ms": 1346,
+    "stale_rejected": true,
+    "rollback": true
+  },
+  {
+    "writers": 64,
+    "acknowledged_before": 42161,
+    "in_flight_committed": 0,
+    "acknowledged_after": 49800,
+    "mismatches": 0,
+    "engine": "postgresql",
+    "version": "17.5",
+    "nodes": 2,
+    "rows": 1000000,
+    "replication": "synchronous remote_apply",
+    "promotion_ms": 218,
+    "verified_apply_ms": 1164,
+    "stale_rejected": true,
+    "rollback": true
+  }
+]

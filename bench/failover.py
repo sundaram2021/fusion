@@ -8,8 +8,10 @@ import signal
 import socket
 import subprocess
 import tempfile
+import threading
 import time
-from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 import psycopg2
@@ -91,7 +93,95 @@ def pg_ready(url):
         return None
 
 
-def postgres(work, rows):
+class PgTraffic:
+    """One monotonic counter per client, with no blind replay after disconnect."""
+
+    def __init__(self, old, new, workers):
+        self.old, self.new = old, new
+        self.workers = workers
+        self.stopping = threading.Event()
+        self.failing = threading.Event()
+        self.promoted = threading.Event()
+        self.ready = threading.Barrier(workers + 1, timeout=30)
+
+    def start(self, stack):
+        if not self.workers:
+            return
+        pool = stack.enter_context(ThreadPoolExecutor(max_workers=self.workers))
+        stack.callback(self.promoted.set)
+        stack.callback(self.stopping.set)
+        self.futures = [pool.submit(self.run, i + 2) for i in range(self.workers)]
+        self.ready.wait()
+        time.sleep(5)
+
+    def run(self, key):
+        sql = "UPDATE entries SET cents=cents+1 WHERE id=%s RETURNING cents"
+        conn = pg_ready(self.old)
+        check(conn, "writer connection failed")
+        before = 0
+        try:
+            while not self.stopping.is_set():
+                try:
+                    value = query(conn, sql, (key,))[0]
+                except (psycopg2.OperationalError, psycopg2.InterfaceError):
+                    if not self.failing.is_set():
+                        raise
+                    break
+                before += 1
+                check(value == key + before, "unexpected counter on original writer")
+                if before == 1:
+                    self.ready.wait()
+        finally:
+            conn.close()
+        check(
+            self.promoted.wait(30) and not self.stopping.is_set(),
+            "promotion unavailable",
+        )
+        conn = eventually(lambda: pg_ready(self.new), timeout=15)
+        try:
+            observed = query(conn, "SELECT cents FROM entries WHERE id=%s", (key,))[0]
+            # Exactly one request may have been executing at disconnect. Count
+            # its outcome from the replacement instead of issuing it again.
+            in_flight = observed - key - before
+            check(in_flight in (0, 1), "lost acknowledgment or duplicated write")
+            after = 0
+            while not self.stopping.is_set():
+                value = query(conn, sql, (key,))[0]
+                after += 1
+                check(
+                    value == observed + after, "unexpected counter on promoted writer"
+                )
+            check(before > 0 and after > 0, "missing traffic on one side of failover")
+            return before, in_flight, after
+        finally:
+            conn.close()
+
+    def finish(self, db):
+        if not self.workers:
+            return {}
+        time.sleep(5)
+        self.stopping.set()
+        samples = [future.result() for future in self.futures]
+        expected = [(i + 2, sum(counts)) for i, counts in enumerate(samples)]
+        with db.cursor() as cursor:
+            cursor.execute(
+                "SELECT id,cents-id FROM entries WHERE cents<>id ORDER BY id"
+            )
+            check(cursor.fetchall() == expected, "incorrect counter set after failover")
+        return {
+            "writers": self.workers,
+            "acknowledged_before": sum(x[0] for x in samples),
+            "in_flight_committed": sum(x[1] for x in samples),
+            "acknowledged_after": sum(x[2] for x in samples),
+            "mismatches": 0,
+        }
+
+
+def postgres_loaded(work, rows):
+    return postgres(work, rows, workers=64)
+
+
+def postgres(work, rows, workers=0):
     first, second = work / "first", work / "second"
     a, b = port(), port()
     subprocess.run(
@@ -149,7 +239,11 @@ def postgres(work, rows):
         "-c",
         "synchronous_commit=remote_apply",
     ]
-    with node(primary, work / "primary.log"), node(pg(second, b), work / "replica.log"):
+    with (
+        node(primary, work / "primary.log"),
+        node(pg(second, b), work / "replica.log"),
+        ExitStack() as stack,
+    ):
         src = eventually(lambda: pg_ready(old))
         dst = eventually(lambda: pg_ready(new))
         eventually(
@@ -173,6 +267,8 @@ def postgres(work, rows):
             "expected a read-only standby rejection",
         )
         initial = cli(old, "plan", *flags, "--check")[1]["plan_id"]
+        traffic = PgTraffic(old, new, workers)
+        traffic.start(stack)
         # Hold an uncommitted writer. The first CONCURRENTLY phase commits an
         # invalid catalog entry before waiting for older writers to finish.
         query(src, "BEGIN")
@@ -184,6 +280,7 @@ def postgres(work, rows):
         ) as proc:
             stage = eventually(lambda: query(dst, invalid), timeout=12)[0]
             check(proc.poll() is None, "missing in-flight migration")
+            traffic.failing.set()
             start = time.monotonic()
             subprocess.run(
                 ["pg_ctl", "-D", first, "-m", "immediate", "-w", "stop"],
@@ -197,6 +294,7 @@ def postgres(work, rows):
             )
             eventually(lambda: not query(dst, "SELECT pg_is_in_recovery()")[0])
             promoted = time.monotonic()
+            traffic.promoted.set()
             check(proc.wait(15) != 0, "interrupted apply reported success")
         src.close()
         history = cli(new, "history")[1]["revisions"]
@@ -213,9 +311,18 @@ def postgres(work, rows):
         cli(new, "apply", *flags, "--yes", "--expect-plan", plan["plan_id"])
         recovered = time.monotonic()
         cli(new, "drift", "-f", change)
+        counts = traffic.finish(dst)
+        delta = sum(
+            counts.get(key, 0)
+            for key in (
+                "acknowledged_before",
+                "in_flight_committed",
+                "acknowledged_after",
+            )
+        )
         check(
             query(dst, "SELECT count(*),sum(cents) FROM entries")
-            == (rows, rows * (rows + 1) // 2),
+            == (rows, rows * (rows + 1) // 2 + delta),
             "data mismatch",
         )
         check(
@@ -233,6 +340,7 @@ def postgres(work, rows):
         version = query(dst, "SHOW server_version")[0]
         dst.close()
         return {
+            **counts,
             "engine": "postgresql",
             "version": version,
             "nodes": 2,
@@ -428,7 +536,6 @@ spec:
 
 
 def mongo(work, rows):
-    from contextlib import ExitStack
 
     from pymongo import MongoClient
     from pymongo.errors import PyMongoError
@@ -590,7 +697,13 @@ def sqlite(work, rows):
     return sqlite_recovery(work, rows, racers=64, crashes=10)
 
 
-DRILLS = {"postgres": postgres, "mysql": mysql, "mongo": mongo, "sqlite": sqlite}
+DRILLS = {
+    "postgres-loaded": postgres_loaded,
+    "postgres": postgres,
+    "mysql": mysql,
+    "mongo": mongo,
+    "sqlite": sqlite,
+}
 
 
 def main():

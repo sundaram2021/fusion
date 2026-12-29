@@ -104,6 +104,8 @@ All **nine failover drills** rejected the old approval, finished the interrupted
 
 The replicas ran as separate processes on one Linux host. PostgreSQL used synchronous replication. MySQL caught up before failure. MongoDB elected its own replacement. The harness promoted the SQL replicas and approved fresh plans immediately. These timings exclude human review and are specific to this setup.
 
+In [three more PostgreSQL failovers](bench/results/failover-postgres-loaded.json) with **64 active writers**, all **259,225 acknowledged updates** were present. Another 19 updates committed before their clients received a reply. The clients checked the promoted database before continuing. Median time to finish the migration was 1.346 s.
+
 [SQLite](bench/results/recovery-sqlite.json) passed ten forced exits on five million rows. One of 64 competing migrations committed and the other 63 rejected a stale approval.
 
 [Failover method and limits](bench/README.md#failover-drills) · [Recovery steps](docs/operations.md#recovery) · [Endurance workload](bench/README.md#endurance)

@@ -1,5 +1,9 @@
 # Migrate a SQLite database
 
+## Continuous writes
+
+For apply, rollback and retirement, Fusion waits up to 30 seconds to acquire the SQLite writer reservation. Only a busy `BEGIN IMMEDIATE` is retried. Schema inspection and approval checks occur after acquisition, and the transaction runs once. A timeout stops the command before the migration starts. During the transaction SQLite uses its normal five-second busy timeout. A large index build can still block other writers. Plan a maintenance window when your application cannot absorb that delay.
+
 ## Create and extend a schema
 
 Follow the [build instructions](Readme.md#quick-start). Choose an unused path for your test database.

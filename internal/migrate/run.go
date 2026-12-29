@@ -8,12 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
-	_ "github.com/mattn/go-sqlite3"
+	"github.com/mattn/go-sqlite3"
 	"github.com/sundaram2021/fusionDB/internal/manifest"
 	"github.com/sundaram2021/fusionDB/internal/report"
 )
@@ -65,7 +67,7 @@ func run(ctx context.Context, op string, data []byte, target string, yes bool, o
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
-	tx, err := db.BeginTx(ctx, nil)
+	tx, err := beginMigration(ctx, db, write, 30*time.Second)
 	if err != nil {
 		return fmt.Errorf("open SQLite database: %w", err)
 	}
@@ -206,6 +208,49 @@ func run(ctx context.Context, op string, data []byte, target string, yes bool, o
 	p.report(out)
 	fmt.Fprintln(out, "Migration committed")
 	return nil
+}
+
+// SQLite's default busy handler eventually polls every 100 ms. Under
+// continuous WAL writes this can miss every short gap between transactions.
+// Retry only BEGIN IMMEDIATE. Once it succeeds, never replay the migration.
+func beginMigration(ctx context.Context, db *sql.DB, write bool, wait time.Duration) (*sql.Tx, error) {
+	if !write {
+		return db.BeginTx(ctx, nil)
+	}
+	// run owns this single-connection pool for the duration of one command.
+	if _, err := db.ExecContext(ctx, "PRAGMA busy_timeout=5"); err != nil {
+		return nil, err
+	}
+	deadline := time.Now().Add(wait)
+	for {
+		tx, err := db.BeginTx(ctx, nil)
+		if err == nil {
+			// Preserve SQLite's normal five-second wait for reads and commit.
+			if _, err = tx.ExecContext(ctx, "PRAGMA busy_timeout=5000"); err != nil {
+				_ = tx.Rollback()
+				return nil, err
+			}
+			return tx, nil
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		var sqliteErr sqlite3.Error
+		if !errors.As(err, &sqliteErr) || sqliteErr.Code != sqlite3.ErrBusy {
+			return nil, err
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return nil, fmt.Errorf("writer reservation timed out after %s: %w", wait, err)
+		}
+		// Desynchronize competing CLI processes without a busy loop.
+		delay := min(remaining, time.Millisecond+rand.N(3*time.Millisecond))
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(delay):
+		}
+	}
 }
 
 func connection(target, op string) (string, error) {

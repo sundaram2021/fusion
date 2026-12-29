@@ -5,6 +5,7 @@ import json
 import math
 import os
 import platform
+import random
 import sqlite3
 import statistics
 import tempfile
@@ -67,7 +68,10 @@ def target(engine, folder):
             yield url(db), lambda: connect(db)
     elif engine == "sqlite":
         file = folder / "orders.db"
-        yield str(file), lambda: sqlite3.connect(file, timeout=30, isolation_level=None)
+        yield (
+            str(file),
+            lambda: sqlite3.connect(file, timeout=0.025, isolation_level=None),
+        )
     elif engine == "mysql":
         import pymysql
 
@@ -142,6 +146,7 @@ def traffic(opts, factory, i, stop, gate):
     db = factory()
     hist = Counter()
     completed = 0
+    busy = 0
     span = (opts.rows - 1 - i) // opts.workers + 1
     try:
         if opts.engine != "mongo":
@@ -158,8 +163,25 @@ def traffic(opts, factory, i, stop, gate):
                 check(res.modified_count == 1, "MongoDB write mismatch")
                 observed = db.find_one({"_id": key})["amount"]
             else:
+                if opts.engine == "sqlite":
+                    # Only retry writer acquisition. Include all waiting in latency.
+                    while True:
+                        try:
+                            cursor.execute("BEGIN IMMEDIATE")
+                            break
+                        except sqlite3.OperationalError as exc:
+                            if (
+                                (getattr(exc, "sqlite_errorcode", 0) & 255)
+                                != sqlite3.SQLITE_BUSY
+                                or time.perf_counter_ns() - started >= 30_000_000_000
+                            ):
+                                raise
+                            busy += 1
+                            time.sleep(random.uniform(0.001, 0.004))
                 cursor.execute(update, (key,))
                 check(cursor.rowcount == 1, "SQL write mismatch")
+                if opts.engine == "sqlite":
+                    cursor.execute("COMMIT")
                 cursor.execute(read, (key,))
                 observed = cursor.fetchone()[0]
             check(observed == completed // span + 1, "read after write mismatch")
@@ -167,7 +189,7 @@ def traffic(opts, factory, i, stop, gate):
             micros = max(1, (time.perf_counter_ns() - started) / 1000)
             hist[math.ceil(math.log(micros, 1.05))] += 1
             completed += 1
-        return completed, hist
+        return completed, hist, busy
     except Exception:
         stop.set()
         gate.abort()
@@ -281,7 +303,7 @@ def exercise(opts, folder, uri, factory):
                 stop.set()
                 samples = [f.result() for f in futures]
         elapsed = time.monotonic() - start
-        totals = [n for n, _ in samples]
+        totals = [n for n, _, _ in samples]
         check(
             elapsed >= opts.seconds and min(totals) > 0 and timings,
             "incomplete workload",
@@ -291,7 +313,7 @@ def exercise(opts, folder, uri, factory):
             "unexpected final revision count",
         )
         verify(opts, db, totals)
-        hist = sum((h for _, h in samples), Counter())
+        hist = sum((h for _, h, _ in samples), Counter())
         return {
             "engine": opts.engine,
             "revision": os.getenv("GITHUB_SHA"),
@@ -310,6 +332,7 @@ def exercise(opts, folder, uri, factory):
             "reads": sum(totals),
             "pairs_per_s": round(sum(totals) / elapsed, 2),
             "mismatched_rows": 0,
+            "client_busy_retries": sum(b for _, _, b in samples),
             "pair_p99_upper_ms": percentile(hist, 0.99),
             "apply_median_ms": statistics.median(timings),
             "apply_max_ms": max(timings),

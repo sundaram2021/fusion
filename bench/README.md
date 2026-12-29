@@ -79,12 +79,15 @@ Each drill starts a fresh cluster on loopback with separate processes, data dire
 | [MySQL 8.4.5](results/failover-mysql.json) | Two nodes with asynchronous GTID replication. Wait for the replica to execute all source GTIDs, including a committed column addition, then kill the source while the next ALTER waits for a metadata lock. Promote manually and add only the missing index. Check history, row count and amount sum. No replication lag at injection. |
 | [MongoDB 7.0.16](results/failover-mongo.json) | Three voting members, majority writes, 2.5 s election timeout. Kill the primary after observing the first 500-document batch. Wait for election and respect any outstanding lease. Resume the copy, compare every source and destination to the document ID, then deploy and roll back a validator. |
 
+[PostgreSQL with 64 writers](results/failover-postgres-loaded.json) repeats the index interruption with one independently tracked counter per connection. Each worker increments its own row and checks every returned value, both before the crash and after promotion. A lost connection can leave one write per worker with an unknown result. Each worker checks its counter before continuing. The final scan compares every changed counter with the expected value, checks all other balances and verifies the row count and sum. No migration or counter increment is retried automatically.
+
 All three drills verify drift after apply and after rollback. The [SQLite drill](results/recovery-sqlite.json) stops the CLI ten times during a rollback-journal transaction on five million rows. It checks drift, history and file integrity after each crash. Then 64 processes compete for one approved migration. The drills do not cover host loss, network partitions, divergent histories, stale replicas or regional outages. The database operator owns failover and fencing. See [recovery steps](../docs/operations.md#recovery).
 
 With the build and Python dependencies above, use an unprivileged Linux account in an isolated environment. Put PostgreSQL's `initdb`, `postgres` and `pg_ctl`, the MySQL distribution's `bin/mysqld` and `mongod` on PATH. These ephemeral servers allow local access without passwords. Give the temporary directory enough disk space and run drills sequentially.
 
 ```sh
 python bench/failover.py postgres --rows 1000000 --runs 3 --output local-results/failover-postgres.json
+python bench/failover.py postgres-loaded --rows 1000000 --runs 3 --output local-results/failover-postgres-loaded.json
 python bench/failover.py mysql --rows 1000000 --runs 3 --output local-results/failover-mysql.json
 python bench/failover.py mongo --rows 250000 --runs 3 --output local-results/failover-mongo.json
 python bench/failover.py sqlite --rows 5000000 --output local-results/recovery-sqlite.json
@@ -93,6 +96,8 @@ python bench/failover.py sqlite --rows 5000000 --output local-results/recovery-s
 ## Endurance
 
 Run [Endurance](../.github/workflows/endurance.yml) from GitHub Actions to collect four independent artifacts. Manual runs leave the repository unchanged. The workflow builds Fusion on each Ubuntu runner. The PostgreSQL, MySQL and MongoDB jobs each start one loopback-only Docker server. SQLite uses a temporary WAL database. Each engine starts with one million records. Seeding and the final scan are outside the timed interval.
+
+The first [hosted run](https://github.com/sundaram2021/fusion/actions/runs/52498091617/job/162412729364) hit a SQLite writer timeout on apply. Fusion now waits for the writer reservation in short intervals before starting migration work. SQLite traffic clients use explicit `BEGIN IMMEDIATE` and wait up to 30 seconds on a busy reservation. The raw `client_busy_retries` count covers those client lock attempts. Timing includes waiting. Neither the harness nor Fusion retries a mutation once it has started.
 
 Workers own disjoint keys and continuously increment a counter and read it back, with no client think time. Each pair is checked immediately. Once per minute, a separate CLI sequence plans the addition of an index on that counter, applies the approved change, checks drift and history, rolls back the expected revision and checks drift again. PostgreSQL and MySQL use online apply. Lock waits and rollback delays count towards application latency. Timings include CLI startup.
 
