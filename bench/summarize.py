@@ -21,6 +21,7 @@ def render(folder, run):
         "mongo": ("MongoDB", 24),
         "sqlite": ("SQLite", 8),
     }
+    writes = cycles = busy = 0
     for key, (label, workers) in engines.items():
         name = f"soak-{key}.json"
         r = json.loads((folder / name).read_text())
@@ -40,13 +41,23 @@ def render(folder, run):
             and r["mismatched_rows"] == 0
         ):
             raise ValueError(f"unverified run for {key}")
+        writes += r["writes"]
+        cycles += r["migrations"]
+        if key == "sqlite":
+            busy = r["client_busy_retries"]
         lines.append(
             f"| [{label}](bench/results/{name}) | {workers} | {r['writes']:,} | {r['pair_p99_upper_ms']:,.2f} ms | {r['migrations']} | {statistics.median(r['apply_ms']):,.1f} ms |"
         )
+    lines[2:2] = [
+        f"**{writes:,} verified writes · {cycles:,} migration and rollback cycles · zero mismatched records**",
+        "",
+    ]
     lines.extend(
         [
             "",
-            "Every final key matched its expected value. These [synthetic workloads](bench/README.md#endurance) used single database instances. ¹ The p99 estimate uses the upper edge of a latency bucket.",
+            f"SQLite clients retried the writer lock {busy:,} times before starting transactions. Latency includes that wait. Each [synthetic workload](bench/README.md#endurance) used a single database instance.",
+            "",
+            "¹ Each p99 estimate uses the upper edge of the latency bucket containing the 99th percentile.",
         ]
     )
     return "\n".join(lines)

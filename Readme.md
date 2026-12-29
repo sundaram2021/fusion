@@ -18,6 +18,8 @@ Fusion is a Go CLI for PostgreSQL, MySQL, MongoDB and SQLite. Describe the desir
 
 ## Quick start
 
+> The PostgreSQL failover recovery and SQLite lock fixes are on `main`. Build from source below to use them. The v0.1.0 binaries predate these changes.
+
 Download a [native build](https://github.com/sundaram2021/fusion/releases), verify the ZIP against its SHA-256 file and extract it. Run `./fusion demo` or `.\fusion.exe demo`. The demo uses a disposable SQLite file and ignores `FUSION_DB`.
 
 <details>
@@ -94,17 +96,18 @@ All **281,297 acknowledged writes** were accounted for. Each 64-process migratio
 
 ### When the primary fails
 
-All **nine failover drills** rejected the old approval, finished the interrupted work with a fresh plan and passed data, drift and rollback checks. These are medians from three runs per engine. Both timers start when the primary is stopped.
+All **12 failover drills** rejected the old approval, completed the interrupted work with a fresh plan and passed data, drift and rollback checks. The table shows three runs per engine, with three additional PostgreSQL runs under write load. Both columns report median times from the stop request.
 
 | Engine | Work interrupted | Writable primary | Work resumed and completed |
 | --- | --- | ---: | ---: |
 | [PostgreSQL](bench/results/failover-postgres.json) | 2 nodes · 1M rows · concurrent index | 0.214 s | 0.693 s |
+| [PostgreSQL](bench/results/failover-postgres-loaded.json) | Same test with 64 writers | 0.218 s | 1.346 s |
 | [MySQL](bench/results/failover-mysql.json) | 2 nodes · 1M rows · second ALTER | 0.136 s | 1.618 s |
 | [MongoDB](bench/results/failover-mongo.json) | 3 nodes · 250k documents · field copy | 2.629 s | 22.080 s |
 
 The replicas ran as separate processes on one Linux host. PostgreSQL used synchronous replication. MySQL caught up before failure. MongoDB elected its own replacement. The harness promoted the SQL replicas and approved fresh plans immediately. These timings exclude human review and are specific to this setup.
 
-In [three more PostgreSQL failovers](bench/results/failover-postgres-loaded.json) with **64 active writers**, all **259,225 acknowledged updates** were present. Another 19 updates committed before their clients received a reply. The clients checked the promoted database before continuing. Median time to finish the migration was 1.346 s.
+PostgreSQL retained **all 259,225 acknowledged updates** across the three runs with 64 writers. Another 19 updates committed even though the clients lost their connections before receiving a reply. The clients checked their counters on the promoted database before continuing.
 
 [SQLite](bench/results/recovery-sqlite.json) passed ten forced exits on five million rows. One of 64 competing migrations committed and the other 63 rejected a stale approval.
 
@@ -112,6 +115,8 @@ In [three more PostgreSQL failovers](bench/results/failover-postgres-loaded.json
 
 <!-- endurance:start -->
 ### Four hours of continuous writes
+
+**340,127,696 verified writes · 960 migration and rollback cycles · zero mismatched records**
 
 [Run 52498926668](https://github.com/sundaram2021/fusion/actions/runs/52498926668) exercised each engine on a separate Linux runner with one million rows or documents. Each worker incremented a value, then read it back. Fusion repeatedly planned, added, verified and rolled back an index while those workers ran.
 
@@ -122,7 +127,9 @@ In [three more PostgreSQL failovers](bench/results/failover-postgres-loaded.json
 | [MongoDB](bench/results/soak-mongo.json) | 24 | 34,522,905 | 22.07 ms | 240 | 1,309.0 ms |
 | [SQLite](bench/results/soak-sqlite.json) | 8 | 165,659,895 | 25.55 ms | 240 | 248.3 ms |
 
-Every final key matched its expected value. These [synthetic workloads](bench/README.md#endurance) used single database instances. ¹ The p99 estimate uses the upper edge of a latency bucket.
+SQLite clients retried the writer lock 2,716,446 times before starting transactions. Latency includes that wait. Each [synthetic workload](bench/README.md#endurance) used a single database instance.
+
+¹ Each p99 estimate uses the upper edge of the latency bucket containing the 99th percentile.
 <!-- endurance:end -->
 
 ## Contributing
