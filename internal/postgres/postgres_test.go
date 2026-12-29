@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -72,7 +73,8 @@ func TestGuardWritesAndRedactDSN(t *testing.T) {
 
 // Integration tests always create their own disposable database. A role with
 // CREATEDB and a local PostgreSQL URL are required to opt in.
-func TestPostgresLifecycle(t *testing.T) {
+func scratchPostgres(t *testing.T) (string, *sql.DB) {
+	t.Helper()
 	dsn := os.Getenv("FUSION_TEST_POSTGRES")
 	if dsn == "" {
 		t.Skip("set FUSION_TEST_POSTGRES to test against a local PostgreSQL server")
@@ -90,22 +92,27 @@ func TestPostgresLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(dbError(err))
 	}
-	defer admin.Close()
+	t.Cleanup(func() { admin.Close() })
 	name := fmt.Sprintf("fusion_test_%d", time.Now().UnixNano())
 	if _, err := admin.Exec("CREATE DATABASE " + quote(name) + " TEMPLATE template0"); err != nil {
 		t.Fatal(dbError(err))
 	}
-	defer func() {
+	t.Cleanup(func() {
 		if _, err := admin.Exec("DROP DATABASE " + quote(name)); err != nil {
 			t.Error(dbError(err))
 		}
-	}()
+	})
 	u.Path = "/" + name
 	db, err := sql.Open("postgres", u.String())
 	if err != nil {
 		t.Fatal(dbError(err))
 	}
-	defer db.Close()
+	t.Cleanup(func() { db.Close() })
+	return u.String(), db
+}
+func TestPostgresLifecycle(t *testing.T) {
+	dsn, db := scratchPostgres(t)
+
 	exec := func(stmt string) {
 		t.Helper()
 		if _, err := db.Exec(stmt); err != nil {
@@ -115,7 +122,7 @@ func TestPostgresLifecycle(t *testing.T) {
 	check := func(op, doc, want string, fail bool) {
 		t.Helper()
 		var buf bytes.Buffer
-		err := Run(context.Background(), op, []byte(doc), u.String(), true, &buf)
+		err := Run(context.Background(), op, []byte(doc), dsn, true, &buf)
 		if (err != nil) != fail || !strings.Contains(buf.String()+fmt.Sprint(err), want) || (op == "drift" && fail && !errors.Is(err, ErrDrift)) {
 			t.Fatalf("%s: %v, output %s", op, err, buf.String())
 		}
@@ -126,25 +133,25 @@ func TestPostgresLifecycle(t *testing.T) {
 	check("drift", inventory, "CREATE TABLE", true)
 	review := report.New("plan")
 	doc := []byte(inventory)
-	if err := Run(context.Background(), "plan", doc, u.String(), false, review); err != nil || review.PlanID == "" {
+	if err := Run(context.Background(), "plan", doc, dsn, false, review); err != nil || review.PlanID == "" {
 		t.Fatalf("plan: %+v %v", review, err)
 	}
 	approved, err := report.WithReview(context.Background(), review.PlanID, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := Run(approved, "apply", append(doc, '\n'), u.String(), true, report.New("apply")); !errors.Is(err, report.ErrStale) {
+	if err := Run(approved, "apply", append(doc, '\n'), dsn, true, report.New("apply")); !errors.Is(err, report.ErrStale) {
 		t.Fatalf("accepted altered manifest: %v", err)
 	}
 	check("apply", inventory, "Applied 2", false)
-	if err := Run(approved, "apply", doc, u.String(), true, report.New("apply")); !errors.Is(err, report.ErrStale) {
+	if err := Run(approved, "apply", doc, dsn, true, report.New("apply")); !errors.Is(err, report.ErrStale) {
 		t.Fatal("approved plan should be stale after apply", err)
 	}
 	rollbackCtx, err := report.WithRevision(context.Background(), 999)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := Run(rollbackCtx, "rollback", nil, u.String(), true, report.New("rollback")); !errors.Is(err, report.ErrRevision) {
+	if err := Run(rollbackCtx, "rollback", nil, dsn, true, report.New("rollback")); !errors.Is(err, report.ErrRevision) {
 		t.Fatal("rolled back unexpected revision", err)
 	}
 	check("apply", inventory, "No changes", false)
@@ -189,4 +196,114 @@ func TestPostgresLifecycle(t *testing.T) {
 	check("rollback", "", "Rolled back", false)
 	check("rollback", "", "no PostgreSQL migration", true)
 	check("plan", inventory, "CREATE TABLE", false)
+}
+
+func TestConstraintGrammar(t *testing.T) {
+	raw, err := os.ReadFile("../../examples/ledger.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema, err := desired(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	steps, blocked := plan(nil, schema)
+	if len(blocked) > 0 || len(steps) != 4 || steps[2].Constraint == "" {
+		t.Fatal(steps, blocked)
+	}
+	for _, bad := range [][2]string{{"cents >= 0", "cents >= 0 OR true"}, {"cents >= 0", "cost < 0"}, {"RESTRICT", "SET NULL"}, {"RESTRICT", "invalid"}, {"table: accounts", "table: missing"}, {"name: nonnegative", "name: entry_account"}} {
+		if _, err := desired(bytes.Replace(raw, []byte(bad[0]), []byte(bad[1]), 1)); err == nil {
+			t.Fatal(bad)
+		}
+	}
+}
+
+func TestOnlineLifecycle(t *testing.T) {
+	dsn, db := scratchPostgres(t)
+	raw, err := os.ReadFile("../../examples/ledger.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := os.ReadFile("../../examples/ledger-index.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	online := report.WithOnline(ctx)
+	call := func(ctx context.Context, op string, doc []byte) *report.Result {
+		t.Helper()
+		r := report.New(op)
+		if err := Run(ctx, op, doc, dsn, true, r); err != nil {
+			t.Fatalf("%s: %s %+v", op, err, r)
+		}
+		return r
+	}
+	if r := call(online, "plan", raw); r.PlanID != "" || len(r.Blocked) == 0 {
+		t.Fatal(r)
+	}
+	call(ctx, "apply", raw)
+	call(ctx, "drift", raw)
+	if _, err = db.Exec("INSERT INTO accounts VALUES (1); INSERT INTO entries VALUES(1,1,100)"); err != nil {
+		t.Fatal(err)
+	}
+	for _, sql := range []string{"INSERT INTO entries VALUES(2,9,10)", "INSERT INTO entries VALUES(2,1,-1)", "DELETE FROM accounts"} {
+		if _, err := db.Exec(sql); err == nil {
+			t.Fatal("constraint not enforced", sql)
+		}
+	}
+	plan := call(online, "plan", next)
+	if plan.PlanID == "" || plan.PlanID == call(ctx, "plan", next).PlanID {
+		t.Fatal("mode mismatch")
+	}
+	reviewed, err := report.WithReview(online, plan.PlanID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Run(reviewed, "apply", append(next, '\n'), dsn, true, io.Discard); !errors.Is(err, report.ErrStale) {
+		t.Fatal(err)
+	}
+	call(reviewed, "apply", next)
+	call(ctx, "drift", next)
+	call(ctx, "rollback", nil)
+	call(ctx, "drift", raw)
+	// Recreate a process exit between CONCURRENTLY and finalization.
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	prior, err := inspect(ctx, tx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rev := revision{Prior: prior, Stage: "fusion_build_orphan", Manifest: manifestID(next), Added: []change{{Table: "entries", Index: "entries_account"}}}
+	record, err := json.Marshal(rev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = tx.Exec("INSERT INTO fusion_meta.revisions(record) VALUES ($1)", string(record)); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec("CREATE INDEX CONCURRENTLY fusion_build_orphan ON entries(account_id)"); err != nil {
+		t.Fatal(err)
+	}
+	if r := call(ctx, "history", nil); r.Revisions[0].State != "pending" {
+		t.Fatal(r)
+	}
+	if err := Run(ctx, "apply", next, dsn, true, io.Discard); !errors.Is(err, errPending) {
+		t.Fatal(err)
+	}
+	call(reviewed, "apply", next)
+	call(ctx, "drift", next)
+	call(ctx, "rollback", nil)
+	if _, err = db.Exec("DELETE FROM entries; DELETE FROM accounts"); err != nil {
+		t.Fatal(err)
+	}
+	call(ctx, "rollback", nil)
+	if r := call(ctx, "history", nil); len(r.Revisions) > 0 {
+		t.Fatal(r)
+	}
 }

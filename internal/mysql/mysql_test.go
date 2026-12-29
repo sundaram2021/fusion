@@ -149,7 +149,19 @@ func TestMySQLLifecycle(t *testing.T) {
 	check("drift", base, "No changes", false)
 	next := strings.Replace(base, "      indexes:", "        - {name: notes, type: TEXT, nullable: true}\n      indexes:", 1)
 	check("diff", next, "ADD COLUMN", false)
-	check("apply", next, "Applied", false)
+	online := report.WithOnline(context.Background())
+	preview := report.New("plan")
+	if err := Run(online, "plan", []byte(next), u.String(), false, preview); err != nil || preview.PlanID == "" {
+		t.Fatal(err)
+	}
+	online, err = report.WithReview(online, preview.PlanID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	if err := Run(online, "apply", []byte(next), u.String(), true, &output); err != nil || !strings.Contains(output.String(), "LOCK=NONE") {
+		t.Fatal(err, output.String())
+	}
 	exec("ALTER TABLE products ADD COLUMN outside TEXT")
 	check("drift", next, "BLOCKED", true)
 	check("rollback", "", "differs", true)
@@ -160,6 +172,32 @@ func TestMySQLLifecycle(t *testing.T) {
 	exec("UPDATE products SET notes=NULL")
 	check("rollback", "", "Rolled back", false)
 	check("drift", base, "No changes", false)
+	// A rejected online unique index records a resumable revision. The
+	// retry must have an updated online approval and cannot switch modes.
+	unique := base + "        - {name: unique_cost, columns: [cost], unique: true}\n"
+	retryOnline := func() error {
+		t.Helper()
+		ctx := report.WithOnline(context.Background())
+		proposed := report.New("plan")
+		if err := Run(ctx, "plan", []byte(unique), u.String(), false, proposed); err != nil || proposed.PlanID == "" {
+			t.Fatal(err, proposed)
+		}
+		ctx, err := report.WithReview(ctx, proposed.PlanID, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return Run(ctx, "apply", []byte(unique), u.String(), true, io.Discard)
+	}
+	if err := retryOnline(); err == nil || !strings.Contains(err.Error(), "partial revision") {
+		t.Fatal(err)
+	}
+	check("apply", unique, "original manifest", true)
+	exec("UPDATE products SET cost=2 WHERE sku='b'")
+	if err := retryOnline(); err != nil {
+		t.Fatal(err)
+	}
+	check("rollback", "", "Rolled back", false)
+	exec("UPDATE products SET cost=1 WHERE sku='b'")
 	// The first table commits before the second fails on duplicate values.
 	// Only an exact prefix can be resumed or undone.
 	partial := base + "        - {name: unique_cost, columns: [cost], unique: true}\n    - name: archive\n      columns:\n        - {name: id, type: INT, primary_key: true}\n"
@@ -177,4 +215,43 @@ func TestMySQLLifecycle(t *testing.T) {
 	exec("DELETE FROM products")
 	check("rollback", "", "Rolled back", false)
 	check("rollback", "", "no MySQL revision", true)
+	raw, err := os.ReadFile("../../examples/mysql-orders.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fk := string(raw)
+	noFK := fk[:strings.Index(fk, "      foreign_keys:")] + fk[strings.Index(fk, "    - name: products"):]
+	check("apply", fk, "FOREIGN KEY", false)
+	check("drift", fk, "No changes", false)
+	if _, err := db.Exec("INSERT INTO orders VALUES(1,99)"); err == nil {
+		t.Fatal("missing FK enforcement")
+	}
+	check("rollback", "", "Rolled back", false)
+	check("apply", noFK, "Applied", false)
+	check("apply", fk, "FOREIGN KEY", false)
+	check("drift", noFK, "BLOCKED", true)
+	check("rollback", "", "Rolled back", false)
+	check("drift", noFK, "No changes", false)
+	check("rollback", "", "Rolled back", false)
+}
+
+func TestForeignKeyDependencies(t *testing.T) {
+	raw, err := os.ReadFile("../../examples/mysql-orders.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := string(raw)
+	schema, err := desired(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	steps, blocked := plan(nil, schema)
+	if len(blocked) > 0 || len(steps) != 2 || steps[0].table != "products" || steps[1].table != "orders" {
+		t.Fatal(steps, blocked)
+	}
+	for _, pair := range [][2]string{{"columns: [product_id]", "columns: [id]"}, {"RESTRICT", "SET NULL"}, {"table: products", "table: orders"}, {"table: products", "table: missing"}, {"RESTRICT", "unknown"}} {
+		if _, err := desired([]byte(strings.Replace(doc, pair[0], pair[1], 1))); err == nil {
+			t.Fatal(pair)
+		}
+	}
 }

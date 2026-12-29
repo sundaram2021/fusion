@@ -22,6 +22,7 @@ type table struct {
 	Columns     map[string]column
 	order       []string // manifest order for CREATE TABLE
 	Indexes     map[string]index
+	Constraints map[string]constraint `json:",omitempty"`
 	Unsupported bool
 }
 type column struct {
@@ -108,9 +109,6 @@ func desired(data []byte) (schema, error) {
 			return nil, errors.New("invalid or duplicate PostgreSQL table name")
 		}
 		names[t.Name] = true
-		if len(t.Constraints)+len(t.ForeignKeys) > 0 {
-			return nil, fmt.Errorf("%s: live PostgreSQL does not support check or foreign key constraints", t.Name)
-		}
 		tab := newTable()
 		keys := 0
 		for _, c := range t.Columns {
@@ -143,6 +141,11 @@ func desired(data []byte) (schema, error) {
 			tab.Indexes[idx.Name] = index{Columns: idx.Columns, Unique: idx.Unique}
 		}
 		s[t.Name] = tab
+	}
+	for _, t := range doc.Spec.Tables {
+		if err := constraints(s, t); err != nil {
+			return nil, err
+		}
 	}
 	return s, nil
 }
@@ -186,6 +189,7 @@ func sorted[T any](m map[string]T) []string {
 type change struct {
 	sql                  string
 	Table, Column, Index string
+	Constraint           string `json:",omitempty"`
 	From                 string `json:",omitempty"`
 }
 
@@ -251,5 +255,9 @@ func plan(live, want schema) (changes []change, blocked []string) {
 			changes = append(changes, change{sql: keyword + quote(name) + " ON " + relation(n) + " (" + strings.Join(cols, ", ") + ")", Table: n, Index: name})
 		}
 	}
-	return changes, blocked
+	additional, conflicts := planConstraints(live, want)
+	return append(changes, additional...), append(blocked, conflicts...)
 }
+
+// ValidateLive compiles an already validated manifest without opening the target.
+func ValidateLive(data []byte) error { _, err := desired(data); return err }

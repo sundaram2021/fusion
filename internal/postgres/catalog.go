@@ -15,7 +15,7 @@ SELECT c.relname,c.oid::bigint,
  OR EXISTS (SELECT FROM pg_inherits WHERE inhparent=c.oid OR inhrelid=c.oid)
  OR EXISTS (SELECT FROM pg_trigger WHERE tgrelid=c.oid AND NOT tgisinternal)
  OR EXISTS (SELECT FROM pg_constraint WHERE conrelid=c.oid AND
-    (contype NOT IN ('p','u','n') OR condeferrable OR NOT convalidated OR cardinality(conkey)>1))
+    (contype NOT IN ('p','u','n','c','f') OR condeferrable OR NOT convalidated OR cardinality(conkey) IS DISTINCT FROM 1))
 FROM pg_class c WHERE c.relnamespace='public'::regnamespace AND c.relkind IN ('r','p')`
 
 const columnQuery = `
@@ -129,5 +129,8 @@ func inspect(ctx context.Context, tx *sql.Tx) (schema, error) {
 			t.Columns[n] = col
 		}
 	}
-	return state, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return state, inspectConstraints(ctx, tx, state)
 }

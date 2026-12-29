@@ -72,6 +72,9 @@ func Review(ctx context.Context, out io.Writer, op, engine, target string, data 
 	if err != nil {
 		return err
 	}
+	if Online(ctx) {
+		schema = []any{"online-v1", schema}
+	}
 	hash := sha256.New()
 	if err := json.NewEncoder(hash).Encode([]any{"fusion-plan-v1", engine, dest, data, schema}); err != nil {
 		return errors.New("cannot fingerprint this schema")
@@ -110,3 +113,10 @@ func CheckRevision(ctx context.Context, id int64) error {
 	}
 	return nil
 }
+
+type onlineKey struct{}
+
+func WithOnline(ctx context.Context) context.Context {
+	return context.WithValue(ctx, onlineKey{}, true)
+}
+func Online(ctx context.Context) bool { return ctx.Value(onlineKey{}) == true }

@@ -29,7 +29,7 @@ func init() {
 
 func migrationCmd(op, description string) *cobra.Command {
 	var target, desired, from, expected, retireFrom, archive string
-	var yes, check bool
+	var yes, check, online bool
 	var expectedRevision int64
 	c := &cobra.Command{
 		Use: op, Short: description, Args: cobra.NoArgs, SilenceUsage: true,
@@ -94,6 +94,15 @@ func migrationCmd(op, description string) *cobra.Command {
 		if err != nil {
 			return err
 		}
+		if online {
+			if result.Engine != "postgresql" && result.Engine != "mysql" {
+				return errors.New("--online requires PostgreSQL or MySQL")
+			}
+			if op == "apply" && expected == "" {
+				return errors.New("--online requires a reviewed --expect-plan")
+			}
+			ctx = report.WithOnline(ctx)
+		}
 		if cmd.Flags().Changed("expect-revision") {
 			ctx, err = report.WithRevision(ctx, expectedRevision)
 			if err != nil {
@@ -126,6 +135,7 @@ func migrationCmd(op, description string) *cobra.Command {
 		c.Flags().BoolVar(&yes, "yes", false, "confirm database changes")
 	}
 	if op == "plan" || op == "apply" {
+		c.Flags().BoolVar(&online, "online", false, "require concurrent PostgreSQL index creation or nonblocking MySQL ALTER")
 		c.Flags().StringVar(&retireFrom, "retire-from", "", "SQLite only: prior manifest for retiring one nullable column")
 	}
 	if op == "plan" {

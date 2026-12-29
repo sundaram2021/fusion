@@ -18,6 +18,7 @@ type revision struct {
 	ID            int64  `json:"-"`
 	Status        string `json:"-"`
 	Before, After schema
+	Online        bool             `json:",omitempty"`
 	Rename        *manifest.Rename `json:",omitempty"`
 }
 
@@ -56,7 +57,7 @@ func start(ctx context.Context, c *sql.Conn, before, after schema, rename *manif
 	if err != nil {
 		return nil, dbError(err)
 	}
-	r := &revision{Status: "applying", Before: before, After: after, Rename: rename}
+	r := &revision{Status: "applying", Online: report.Online(ctx), Before: before, After: after, Rename: rename}
 	raw, err := json.Marshal(r)
 	if err != nil {
 		return nil, err
@@ -84,7 +85,11 @@ func (r *revision) progress(live schema) ([]string, error) {
 	}
 	done := []string{}
 	incomplete := false
-	for _, n := range sorted(r.After) {
+	order, err := ordered(r.After)
+	if err != nil {
+		return nil, errDiverged
+	}
+	for _, n := range order {
 		if !identifier.MatchString(n) || strings.EqualFold(n, journal) || r.After[n] == nil {
 			return nil, errDiverged
 		}
@@ -152,6 +157,11 @@ func rollback(ctx context.Context, c *sql.Conn, r *revision, live schema, out io
 		ddl := "DROP TABLE " + q(n)
 		if old != nil {
 			var drops, conditions []string
+			for _, name := range sorted(live[n].Foreign) {
+				if _, ok := old.Foreign[name]; !ok {
+					drops = append(drops, "DROP FOREIGN KEY "+q(name))
+				}
+			}
 			for _, name := range sorted(live[n].Indexes) {
 				if _, ok := old.Indexes[name]; !ok {
 					drops = append(drops, "DROP INDEX "+q(name))

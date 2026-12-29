@@ -1,0 +1,23 @@
+database: postgresql
+metadata: {name: ledger}
+spec:
+  charset: UTF8
+  collation: C
+  tables:
+    - name: accounts
+      columns:
+        - {name: id, type: bigint, primary_key: true}
+    - name: entries
+      columns:
+        - {name: id, type: bigint, primary_key: true}
+        - {name: account_id, type: bigint}
+        - {name: cents, type: integer}
+      foreign_keys:
+        - name: entry_account
+          column: account_id
+          references: {table: accounts, column: id}
+          on_delete: RESTRICT
+      constraints:
+        - {name: nonnegative, expression: "cents >= 0"}
+      indexes:
+        - {name: entries_account, columns: [account_id]}

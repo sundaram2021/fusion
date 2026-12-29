@@ -107,3 +107,15 @@ func TestValidateArguments(t *testing.T) {
 		}
 	}
 }
+
+func TestLiveSupportOffline(t *testing.T) {
+	t.Setenv("FUSION_DB", "unreachable")
+	for _, file := range []string{"examples/ledger.yaml", "cmdControllers/mysql/live.yaml", "examples/mongo.yaml", "examples/shop-v2.yaml"} {
+		if _, err := runValidate("--live", "-f", "../"+file); err != nil {
+			t.Fatal(file, err)
+		}
+	}
+	if _, err := runValidate("--live", "-f", "../cmdControllers/postgresql/postgres.yaml"); err == nil {
+		t.Fatal("accepted partitioning")
+	}
+}

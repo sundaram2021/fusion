@@ -15,14 +15,21 @@ import (
 // Backfill stages a document migration by copying, never unsetting, a field.
 // Existing destination values cannot be overwritten, even on retries.
 type Backfill struct {
-	Collection string
-	From       string
-	To         string
+	Collection            string
+	From                  string
+	To                    string
+	BatchSize, MaxBatches int
 }
 
 func (b Backfill) Run(ctx context.Context, target string, yes bool, out io.Writer) error {
 	if !valid(b.Collection) || !valid(b.From) || !valid(b.To) || b.From == b.To || b.From == "_id" || b.To == "_id" {
 		return errors.New("choose a collection and two distinct top-level fields other than _id")
+	}
+	if b.BatchSize == 0 {
+		b.BatchSize = 500
+	}
+	if b.BatchSize < 1 || b.BatchSize > 5000 || b.MaxBatches < 0 {
+		return errors.New("use --batch-size 1..5000 and non-negative --max-batches")
 	}
 	op := "plan"
 	if yes {
@@ -90,16 +97,63 @@ func (b Backfill) copy(ctx context.Context, db *driver.Database, live schema, re
 		return nil
 	}
 	update := driver.Pipeline{bson.D{{Key: "$set", Value: bson.M{b.To: "$" + b.From}}}}
-	res, err := coll.UpdateMany(ctx, missing, update)
+	// Walk the immutable _id index. Recheck the missing predicate in every
+	// write, so a retry skips all destinations that already exist.
+	cursor, err := coll.Find(ctx, missing, options.Find().SetProjection(bson.M{"_id": 1}).SetSort(bson.D{{Key: "_id", Value: 1}}).SetBatchSize(int32(b.BatchSize)))
 	if err != nil {
-		return fmt.Errorf("backfill may be partial. Preview again before resuming: %w", safe(err))
+		return safe(err)
+	}
+	defer cursor.Close(ctx)
+	var copied int64
+	batches := 0
+	for copied < n && (b.MaxBatches == 0 || batches < b.MaxBatches) {
+		ids := make(bson.A, 0, b.BatchSize)
+		for len(ids) < b.BatchSize && int64(len(ids)) < n-copied && cursor.Next(ctx) {
+			var item struct {
+				ID bson.RawValue `bson:"_id"`
+			}
+			if err := cursor.Decode(&item); err != nil {
+				return safe(err)
+			}
+			ids = append(ids, item.ID)
+		}
+		if err := cursor.Err(); err != nil {
+			return safe(err)
+		}
+		if len(ids) == 0 {
+			return errors.New("document set changed. Preview again")
+		}
+		filter := bson.M{"$and": bson.A{missing, bson.M{"_id": bson.M{"$in": ids}}}}
+		res, err := coll.UpdateMany(ctx, filter, update)
+		if err != nil {
+			return fmt.Errorf("backfill may be partial. Preview again before resuming: %w", safe(err))
+		}
+		if res.ModifiedCount != int64(len(ids)) {
+			return errors.New("document set changed. Preview again")
+		}
+		copied += res.ModifiedCount
+		batches++
+		if result, ok := out.(*report.Result); ok {
+			result.Copied = copied
+			result.Batches = batches
+		}
 	}
 	left, err := count()
 	if err != nil {
 		return err
 	}
-	if left != 0 || res.ModifiedCount != n {
+	if left != n-copied {
 		return errors.New("document set changed. Pause writers and preview again")
+	}
+	if result, ok := out.(*report.Result); ok {
+		result.Remaining = &left
+		if left > 0 {
+			result.Status = "partial"
+		}
+	}
+	if left > 0 {
+		fmt.Fprintf(out, "Copied %d. %d remain. Review a new plan to resume.\n", copied, left)
+		return nil
 	}
 	fmt.Fprintln(out, "Backfill verified. Original fields retained")
 	return nil

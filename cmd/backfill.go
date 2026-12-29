@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"errors"
 	"io"
 	"os"
 
@@ -20,6 +21,8 @@ func backfillCmd() *cobra.Command {
 	c.Flags().StringVar(&b.Collection, "collection", "", "validated MongoDB collection")
 	c.Flags().StringVar(&b.From, "from", "", "existing field to copy")
 	c.Flags().StringVar(&b.To, "to", "", "optional field to populate if absent")
+	c.Flags().IntVar(&b.BatchSize, "batch-size", 500, "documents per write (1..5000)")
+	c.Flags().IntVar(&b.MaxBatches, "max-batches", 0, "stop after this many batches (0 means all)")
 	c.Flags().StringVar(&expected, "expect-plan", "", "require the reviewed backfill plan ID")
 	c.Flags().BoolVar(&yes, "yes", false, "perform the reviewed backfill")
 	return withReport(c, func(cmd *cobra.Command, out io.Writer, r *report.Result) error {
@@ -27,6 +30,9 @@ func backfillCmd() *cobra.Command {
 			target = os.Getenv("FUSION_DB")
 		}
 		r.Engine = "mongodb"
+		if b.BatchSize < 1 {
+			return errors.New("batch size must be positive")
+		}
 		ctx, err := report.WithReview(cmd.Context(), expected, false)
 		if err != nil {
 			return err

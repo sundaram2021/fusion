@@ -203,3 +203,6 @@ func (t table) createSQL(columns []column) string {
 	parts = append(parts, t.constraints...)
 	return "CREATE TABLE " + quote(t.name) + " (" + strings.Join(parts, ", ") + ")"
 }
+
+// ValidateLive compiles an already validated manifest without opening the target.
+func ValidateLive(data []byte) error { _, err := compile(data); return err }

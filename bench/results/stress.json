@@ -1,0 +1,106 @@
+{
+  "sqlite": {
+    "rows": 5000000,
+    "forced_exits": 5,
+    "contenders": {
+      "committed": 1,
+      "busy": 0,
+      "stale": 63
+    }
+  },
+  "postgres": [
+    {
+      "rows": 5000000,
+      "writers": 64,
+      "contenders": {
+        "committed": 1,
+        "busy": 63,
+        "stale": 0
+      },
+      "transactional": {
+        "apply_ms": 2849.33,
+        "completed_during_apply": 736,
+        "writes_checked": 4600,
+        "overlapping_writes": 800,
+        "max_completion_gap_ms": 2730.446,
+        "p50_ms": 9.073,
+        "p95_ms": 2751.913,
+        "p99_ms": 2765.946,
+        "p100_ms": 2773.889
+      },
+      "online": {
+        "apply_ms": 8769.119,
+        "completed_during_apply": 86201,
+        "writes_checked": 91619,
+        "overlapping_writes": 86265,
+        "max_completion_gap_ms": 86.769,
+        "p50_ms": 5.196,
+        "p95_ms": 14.089,
+        "p99_ms": 24.245,
+        "p100_ms": 625.812
+      }
+    },
+    {
+      "rows": 5000000,
+      "writers": 64,
+      "contenders": {
+        "committed": 1,
+        "busy": 63,
+        "stale": 0
+      },
+      "transactional": {
+        "apply_ms": 2507.485,
+        "completed_during_apply": 784,
+        "writes_checked": 6195,
+        "overlapping_writes": 848,
+        "max_completion_gap_ms": 2418.864,
+        "p50_ms": 6.232,
+        "p95_ms": 2441.126,
+        "p99_ms": 2445.991,
+        "p100_ms": 2459.42
+      },
+      "online": {
+        "apply_ms": 7405.122,
+        "completed_during_apply": 75037,
+        "writes_checked": 80184,
+        "overlapping_writes": 75101,
+        "max_completion_gap_ms": 52.679,
+        "p50_ms": 5.194,
+        "p95_ms": 13.543,
+        "p99_ms": 21.476,
+        "p100_ms": 547.418
+      }
+    },
+    {
+      "rows": 5000000,
+      "writers": 64,
+      "contenders": {
+        "committed": 1,
+        "busy": 63,
+        "stale": 0
+      },
+      "transactional": {
+        "apply_ms": 2443.202,
+        "completed_during_apply": 921,
+        "writes_checked": 6070,
+        "overlapping_writes": 985,
+        "max_completion_gap_ms": 2341.064,
+        "p50_ms": 5.619,
+        "p95_ms": 2351.144,
+        "p99_ms": 2370.052,
+        "p100_ms": 2376.251
+      },
+      "online": {
+        "apply_ms": 8733.468,
+        "completed_during_apply": 87078,
+        "writes_checked": 92629,
+        "overlapping_writes": 87142,
+        "max_completion_gap_ms": 69.828,
+        "p50_ms": 5.28,
+        "p95_ms": 13.522,
+        "p99_ms": 21.286,
+        "p100_ms": 875.508
+      }
+    }
+  ]
+}

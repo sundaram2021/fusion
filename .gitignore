@@ -16,3 +16,10 @@ coverage.out
 .env
 .env.*
 !.env.example
+
+# Benchmark helpers and release bundles
+__pycache__/
+/dist/
+
+/.venv/
+/local-results/

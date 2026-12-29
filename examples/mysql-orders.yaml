@@ -1,0 +1,20 @@
+database: mysql
+metadata: {name: inventory}
+spec:
+  charset: utf8mb4
+  collation: utf8mb4_unicode_ci
+  tables:
+    - name: orders
+      columns:
+        - {name: id, type: BIGINT, primary_key: true}
+        - {name: product_id, type: BIGINT}
+      indexes:
+        - {name: by_product, columns: [product_id]}
+      foreign_keys:
+        - name: order_product
+          column: product_id
+          references: {table: products, column: id}
+          on_delete: RESTRICT
+    - name: products
+      columns:
+        - {name: id, type: BIGINT, primary_key: true}

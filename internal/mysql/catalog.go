@@ -30,7 +30,7 @@ SELECT t.TABLE_NAME,COALESCE(t.TABLE_COLLATION,''),
        COALESCE(t.ENGINE,'') <> 'InnoDB' OR t.TABLE_TYPE <> 'BASE TABLE'
        OR EXISTS(SELECT 1 FROM information_schema.TABLE_CONSTRAINTS k
            WHERE k.TABLE_SCHEMA=DATABASE() AND k.TABLE_NAME=t.TABLE_NAME
-           AND k.CONSTRAINT_TYPE NOT IN ('PRIMARY KEY','UNIQUE'))
+           AND k.CONSTRAINT_TYPE NOT IN ('PRIMARY KEY','UNIQUE','FOREIGN KEY'))
        OR EXISTS(SELECT 1 FROM information_schema.TRIGGERS g
            WHERE g.TRIGGER_SCHEMA=DATABASE() AND g.EVENT_OBJECT_TABLE=t.TABLE_NAME)
        OR EXISTS(SELECT 1 FROM information_schema.PARTITIONS p
@@ -134,5 +134,8 @@ func inspect(ctx context.Context, c *sql.Conn) (schema, error) {
 			}
 			return nil
 		})
-	return result, err
+	if err != nil {
+		return nil, err
+	}
+	return result, inspectForeign(ctx, c, result)
 }

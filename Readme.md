@@ -1,15 +1,27 @@
+<div align="center">
+
 # Fusion
+
+**Review database changes in Git. Apply the plan you approved.**
 
 [![CI](https://github.com/sundaram2021/fusion/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/sundaram2021/fusion/actions/workflows/ci.yml)
 [![Go](https://img.shields.io/badge/Go-1.22.6%2B-00ADD8?logo=go&logoColor=white)](go.mod)
+[![MIT](https://img.shields.io/badge/license-MIT-2f8273)](LICENSE)
 
-Review database schema changes as YAML in Git. Fusion compares a manifest with a live database, explains what would change, verifies the result and keeps a history for recovery. It runs as a single Go CLI.
+[Download](https://github.com/sundaram2021/fusion/releases) · [Quick start](#quick-start) · [Databases](#databases) · [Benchmarks](#benchmarks) · [Operations](docs/operations.md)
 
-[Quick start](#quick-start) · [Review a migration](#review-a-migration) · [Database guides](#database-guides) · [Operations](#operations) · [Contributing](#contributing)
+</div>
+
+Fusion is a Go CLI for PostgreSQL, MySQL, MongoDB and SQLite. Describe the desired schema in YAML, review the difference against a live database and apply it. Fusion checks the result and records a revision for recovery.
+
+![Fusion renames an indexed SQLite column, verifies the original order, reverses the rename and blocks a rollback that would lose data](docs/fusion.gif)
 
 ## Quick start
 
-Build from source with Go 1.22.6 or newer and a C compiler for SQLite. Run the demo without a database server or credentials.
+Download a [native build](https://github.com/sundaram2021/fusion/releases), verify the ZIP against its SHA-256 file and extract it. Run `./fusion demo` or `.\fusion.exe demo`. The demo uses a disposable SQLite file and ignores `FUSION_DB`.
+
+<details>
+<summary>Build from source with Go 1.22.6+ and a C compiler</summary>
 
 ```sh
 git clone https://github.com/sundaram2021/fusion.git
@@ -18,105 +30,70 @@ CGO_ENABLED=1 go build -o fusion .
 ./fusion demo
 ```
 
-The demo creates a temporary database, inserts order `SHIP-42`, renames its indexed reference column, verifies the value, reverses the rename and tests that rollback protects the populated column. It ignores `FUSION_DB` and removes its temporary files.
+</details>
 
-## Review a migration
+### Review your first change
 
-Use a new path for this example. The first [shop manifest](examples/shop.yaml) declares an orders table with a primary key and an integer amount.
+In a fresh directory containing the CLI and examples, create a local shop database and preview an update.
 
 ```sh
 export FUSION_DB="$PWD/shop.db"
-./fusion validate -f examples/shop.yaml
-./fusion plan -f examples/shop.yaml --check
 ./fusion apply -f examples/shop.yaml --yes
-./fusion diff --from examples/shop.yaml -f examples/shop-v2.yaml
 ./fusion plan -f examples/shop-v2.yaml --check --json
 ```
 
-The [second manifest](examples/shop-v2.yaml) proposes two changes. The JSON report includes these entries under `changes`.
-
-```json
-[
-  {"action": "add column", "object": "orders.reference"},
-  {"action": "create index", "object": "orders.orders_reference"}
-]
-```
-
-Review the target, changes and manifest. Copy the report's `plan_id` into the command below or supply it from a protected CI approval step.
+The [new manifest](examples/shop-v2.yaml) adds a nullable `reference` column and an index. Review the changes and substitute the returned `plan_id` below.
 
 ```sh
-APPROVED_PLAN='paste-the-reviewed-plan-id'
-./fusion apply -f examples/shop-v2.yaml --yes --expect-plan "$APPROVED_PLAN"
+./fusion apply -f examples/shop-v2.yaml --yes --expect-plan '<reviewed-plan-id>'
 ./fusion drift -f examples/shop-v2.yaml
-./fusion history --json
+./fusion history
 ./fusion rollback --yes --expect-revision 2
-./fusion drift -f examples/shop.yaml
 ```
 
-Fusion recomputes the plan under the engine's migration lock. A changed manifest, target address or inspected schema invalidates the previous ID. IDs cover the exact manifest bytes, including whitespace. Use the same CLI build for review and execution. IDs provide a consistency check. They do not authenticate the reviewer, identify a physical server behind an address or freeze application data.
+The approved apply stops if the target address, manifest bytes or inspected schema change. Rollback refuses to remove a populated column. Use `drift` in CI to distinguish a match (0), differences (2) and errors (1).
 
-## Database guides
+## Databases
 
-All four adapters support offline validation and comparison, live plans, drift detection, migration history, apply and guarded rollback. Each adapter implements a defined subset of its engine's schema features.
-
-| Guide | Supported workflow | Recovery |
+| Engine | What you can do | Recovery |
 | --- | --- | --- |
-| [SQLite](SQLite.md) | Local file, tables, indexes, nullable columns, explicit renames and [archived column removal](SQLite.md#retire-a-populated-column) | Transactional DDL and verified backup or restore to a new file |
-| [PostgreSQL](PostgreSQL.md) | Existing database, `public` schema, tables, indexes, nullable columns and explicit renames | Transactional DDL with an advisory lock |
-| [MySQL](MySQL.md) | InnoDB tables, indexes, nullable columns and explicit renames | Table-level commits with resumable revisions |
-| [MongoDB](MongoDB.md) | Collections, validators, ascending indexes and [reviewed field copies](MongoDB.md#copy-an-existing-field) | Per-step checkpoints and archived empty collections |
+| [PostgreSQL](PostgreSQL.md) | Add foreign keys and integer checks, rename columns and build an index concurrently | Transactional DDL or a resumable online build |
+| [MySQL](MySQL.md) | Add indexed foreign keys and request online column or index additions | Resume or reverse committed table changes |
+| [MongoDB](MongoDB.md) | Manage validators and indexes, copy fields in bounded batches | Per-step schema checkpoints and resumable field copies |
+| [SQLite](SQLite.md) | Rename indexed columns, retire a column with an archive and back up live files | Transactional DDL and verified restore to a new file |
 
-A SQL rename uses one `renamed_from` hint, with other changes applied separately. See [shop-v3.yaml](examples/shop-v3.yaml). The old schema must match exactly on a populated target. Arbitrary SQL, implicit renames, type conversions and broad drops are unsupported. Offline validation covers a wider range of manifest features than live migration.
+Use `validate --live -f FILE` to check adapter support offline. Use `plan --check` to catch conflicts with the real database. Each engine supports a defined subset of schema changes. [Review the operating limits and recovery steps](docs/operations.md) before deployment.
 
-## Commands and CI
+## Benchmarks
 
-Use `./fusion <command> --help` for flags. An explicit `--db` overrides `FUSION_DB`. Supply a local SQLite path or a `postgres://`, `postgresql://`, `mysql://`, `mongodb://` or `mongodb+srv://` URL. Inject credentials through your environment and configure verified TLS on remote connections.
+**PostgreSQL 17.5 · 1,000,000 rows · five runs per tool**
 
-| Command | Behavior |
-| --- | --- |
-| `validate -f FILE` | Validate one YAML document offline. |
-| `diff --from OLD -f NEW` | Show changed manifest paths offline. Omit `--from` to compare against a database. |
-| `plan -f FILE --check` | Preview live changes. Fail on blocked changes. Plain `plan` can report blocks with a successful exit. |
-| `apply -f FILE --yes --expect-plan ID` | Recompute, check approval and apply. Ordinary schema changes also accept `--yes` alone. |
-| `drift -f FILE` | Exit 0 on a match, 2 on differences and 1 on error. |
-| `history` | Inspect up to 50 active revisions, newest first. |
-| `rollback --yes` | Reverse the latest eligible migration. Add `--expect-revision N` to refuse a different top revision. |
-| `backup` and `restore` | Create a new verified SQLite file with `--db`, `--archive` and `--yes`. |
-| `backfill` | Preview MongoDB field copies. Writing requires both `--yes` and `--expect-plan`. |
+Median elapsed milliseconds per fresh CLI invocation, including startup.
 
-Add `--json` to these commands for a structured result on stdout. Diagnostics go to stderr. Check `status` for `ok`, `blocked`, `drift` or `error`. Blocked plans have no approval ID. Syntax errors can occur before JSON output. Store reports privately because schema names remain visible.
+| CLI | Create table | Add column + index | Repeat unchanged |
+| --- | ---: | ---: | ---: |
+| **Fusion** | **37.65** | **398.66** | **22.35** |
+| Atlas Community 1.0.0 | 88.00 | 460.93 | 60.49 |
+| Flyway OSS 11.8.2 | 1,808.97 | 2,214.86 | 1,743.48 |
+| Liquibase Open Source 4.33.0 | 3,424.60 | 3,707.98 | 3,134.73 |
 
-## Operations
+All 20 deployments passed data and index checks. Fusion compared live schema to YAML. The other CLIs ran versioned SQL or changesets. Process startup and the work performed on an unchanged database vary by tool. [Methodology and raw runs](bench/README.md)
 
-1. Test the migration on a restored copy. Back up the target and rehearse recovery. Use a dedicated migration account and confirm the database selected by the connection string.
-2. Run `plan --check --json`, review the changes and save the ID separately from the deployment job. Pause concurrent DDL and coordinate application writes, especially during renames, backfills and rollback.
-3. Apply the approved ID, run `drift` and verify application reads and writes. Keep history and reports outside the database for a permanent audit trail. Rollback removes the reversed revision. Revision numbers can be reused, so check the target and history before each rollback.
-4. On failure, inspect `history` and the live plan first. MySQL can resume an incomplete apply with its original manifest. MongoDB needs an interrupted revision resolved before further migrations. A SQLite retirement requires recovery from its archive.
+### What happens to writes during an index build?
 
-Schema checks cannot establish workload capacity, application compatibility or successful disaster recovery in your environment. Verify those properties with representative data before rollout.
+On five million PostgreSQL rows with 64 concurrent writers, `--online` kept writes moving while the index built. It took longer to finish. Medians across three runs follow.
 
-## Testing
+| Mode | Build time | p99 write latency | Longest gap between write completions |
+| --- | ---: | ---: | ---: |
+| Transactional | 2.51 s | 2,446 ms | 2,419 ms |
+| Online | 8.73 s | 21.48 ms | 69.83 ms |
 
-```sh
-go mod verify
-go vet ./...
-go build ./...
-go test -race -count=1 ./...
-```
+All **281,297 acknowledged writes** were accounted for. Each 64-process migration race committed exactly once. SQLite recovered from five forced exits, MySQL rolled back a million-row schema change, and MongoDB copied and verified 250,000 fields across three passes.
 
-SQLite tests run in temporary directories. The [CI workflow](.github/workflows/ci.yml) also provisions PostgreSQL, MySQL and MongoDB. To run those suites locally, set the following variables for disposable loopback servers whose test accounts may create and remove test databases. Unset variables skip their respective live suites.
-
-```sh
-export FUSION_TEST_POSTGRES='postgres://fusion@127.0.0.1:5432/postgres?sslmode=disable'
-export FUSION_TEST_MYSQL='mysql://fusion@127.0.0.1:3306/mysql'
-export FUSION_TEST_MONGODB='mongodb://127.0.0.1:27017'
-go test -race -count=1 ./internal/postgres ./internal/mysql ./internal/mongo
-```
+[Reproduce the benchmarks](bench/README.md#reproduce) · [CLI timings](bench/results/comparison.csv) · [Concurrency and recovery](bench/results/stress.json) · [MySQL and MongoDB](bench/results/adapters.json)
 
 ## Contributing
 
-[Open an issue](https://github.com/sundaram2021/fusion/issues) with a minimal redacted manifest, engine version, expected behavior and observed report. For a pull request, include a regression test and update the relevant engine guide. Run `gofmt` and the checks above. Changes that write data should cover interrupted execution, retries and recovery.
+[Open an issue](https://github.com/sundaram2021/fusion/issues) with a redacted manifest, database version and expected behavior. For code changes, include a regression test and follow the [development checks](docs/operations.md#development-and-release).
 
-## License
-
-The repository's [LICENSE](LICENSE) file is empty. Check with the maintainer for reuse and redistribution terms.
+[MIT license](LICENSE)

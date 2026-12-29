@@ -73,7 +73,7 @@ APPROVED_PLAN='paste-the-reviewed-plan-id'
 
 Both fields must be declared with matching BSON types. The destination must be optional and outside unique indexes. Nested paths and `_id` are excluded. Missing source fields are skipped. Invalid documents and unequal existing destinations block the copy. The update only matches documents where the destination is absent, preserving both the source and any existing values.
 
-The backfill plan binds the target, inspected schema, field selection and eligible count. Document identities and values may change between scans. Each document update is atomic, and the entire collection can take several scans. If the one-minute deadline expires or a write fails, some documents may already have changed. Inspect the data and preview again to resume. Plan for a separate batched migration if scans cannot finish within the deadline.
+The backfill plan binds the target, inspected schema, field selection and eligible count. Document identities and values may change between scans. Each document update is atomic, and the entire collection can take several scans. If the one-minute deadline expires or a write fails, some documents may already have changed. Inspect the data and preview again to resume. Use bounded passes for large writes. If the scans alone exceed the deadline, use a separate data migration.
 
 A backfill changes data and creates no schema revision. Schema rollback retains all copied values. The original field and any existing indexes stay in place. Use your backup and application-specific reconciliation for data recovery.
 
@@ -99,3 +99,16 @@ The local test uses a newly generated database, exercises real inserts, rejected
 ```sh
 FUSION_TEST_MONGODB='mongodb://127.0.0.1:27017' go test -race -count=1 ./internal/mongo
 ```
+
+## Bound a backfill
+
+Use `--batch-size` (1–5,000, default 500) and `--max-batches` (default 0 for all) on **both** preview and apply. A change to either flag requires a new approval. To limit one pass to 10,000 documents, use the following commands after adding the optional destination field.
+
+```sh
+./fusion backfill --collection orders --from reference --to tracking_code \
+  --batch-size 500 --max-batches 20 --json
+./fusion backfill --collection orders --from reference --to tracking_code \
+  --batch-size 500 --max-batches 20 --json --yes --expect-plan '<reviewed-plan-id>'
+```
+
+An intentionally bounded pass exits successfully with `status: partial` if work remains. Check `copied`, `batches` and `remaining`. Repeat preview and approval until a fresh preview reports zero documents. Existing destinations are never overwritten. Scans still run across the collection and count toward the command deadline.

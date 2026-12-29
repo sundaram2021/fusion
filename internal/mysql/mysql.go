@@ -44,7 +44,7 @@ func connect(target string) (*sql.DB, error) {
 	cfg.Passwd, _ = u.User.Password()
 	cfg.DBName = u.Path[1:]
 	cfg.Timeout = 5 * time.Second
-	cfg.ReadTimeout = 30 * time.Second
+	cfg.ReadTimeout = 30 * time.Minute
 	cfg.WriteTimeout = 30 * time.Second
 	if u.RawQuery == "tls=true" {
 		cfg.TLSConfig = "true"
@@ -87,7 +87,14 @@ func Run(ctx context.Context, operation string, data []byte, target string, yes 
 		return err
 	}
 	defer db.Close()
-	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	timeout := 60 * time.Second
+	if report.Online(ctx) {
+		if operation != "plan" && (operation != "apply" || !report.Approved(ctx)) {
+			return errors.New("online writes require a reviewed plan")
+		}
+		timeout = 30 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	conn, err := db.Conn(ctx)
 	if err != nil {
@@ -160,6 +167,15 @@ func Run(ctx context.Context, operation string, data []byte, target string, yes 
 			changeName = rename
 		}
 	}
+	if report.Online(ctx) {
+		for i, step := range steps {
+			if live[step.table] == nil || changeName != nil || !reflect.DeepEqual(live[step.table].Foreign, want[step.table].Foreign) {
+				blocked = append(blocked, "online mode requires only column or index additions on existing tables")
+				break
+			}
+			steps[i].sql += ", ALGORITHM=INPLACE, LOCK=NONE"
+		}
+	}
 	for _, step := range steps {
 		switch {
 		case changeName != nil:
@@ -167,6 +183,11 @@ func Run(ctx context.Context, operation string, data []byte, target string, yes 
 		case live[step.table] == nil:
 			report.Add(out, "create table", step.table)
 		default:
+			for _, name := range sorted(want[step.table].Foreign) {
+				if _, ok := live[step.table].Foreign[name]; !ok {
+					report.Add(out, "add foreign key", step.table+"."+name)
+				}
+			}
 			for _, name := range want[step.table].ColumnOrder {
 				if _, ok := live[step.table].Columns[name]; !ok {
 					report.Add(out, "add column", step.table+"."+name)
@@ -185,13 +206,22 @@ func Run(ctx context.Context, operation string, data []byte, target string, yes 
 		fmt.Fprintln(out, "BLOCKED:", reason)
 	}
 	pending := last != nil && last.Status != "applied"
+	var reviewState any = live
+	resume := false
 	if pending {
-		if !write {
+		if last.Online && report.Online(ctx) && last.Status == "applying" && reflect.DeepEqual(last.After, want) {
+			if _, err := last.progress(live); err != nil {
+				return err
+			}
+			resume = true
+			reviewState = []any{"resume", last.ID, live}
+		}
+		if !write && !resume {
 			report.Block(out, "unfinished MySQL revision")
 		}
 		fmt.Fprintf(out, "Unfinished MySQL revision %d (%s).\n", last.ID, last.Status)
 	}
-	if err := report.Review(ctx, out, operation, "mysql", target, data, live, len(blocked) > 0 || pending); err != nil {
+	if err := report.Review(ctx, out, operation, "mysql", target, data, reviewState, len(blocked) > 0 || (pending && !resume)); err != nil {
 		return err
 	}
 	if len(steps)+len(blocked) == 0 && !pending {
@@ -208,7 +238,7 @@ func Run(ctx context.Context, operation string, data []byte, target string, yes 
 		return errors.New("resolve incompatible changes before applying")
 	}
 	if pending {
-		if last.Status != "applying" || !reflect.DeepEqual(last.After, want) {
+		if last.Online != report.Online(ctx) || last.Status != "applying" || !reflect.DeepEqual(last.After, want) {
 			return errors.New("finish the previous MySQL migration with the original manifest or roll it back")
 		}
 		if len(steps) > 0 && !reflect.DeepEqual(last.Rename, changeName) {

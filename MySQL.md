@@ -59,7 +59,7 @@ Fusion accepts an interrupted revision only when the live tables match the recor
 
 - Target a dedicated existing database. The URL chooses the database. Fusion compares all visible tables, including their column order, types, nullability, primary keys, supported defaults, indexes and table collation. Keep unrelated schemas separate.
 - Use InnoDB with `utf8mb4`, a matching collation, one primary key per table and simple ASCII names. Supported changes create tables, append nullable columns without defaults and add named B-tree indexes. Timestamps and datetimes can default to `CURRENT_TIMESTAMP` on new tables.
-- Keep server settings, grants, comments, routines and data outside the manifest. They are outside drift checks. The [advanced sample](cmdControllers/mysql/mysql.yaml) covers offline validation. Partitioning, custom checks, foreign keys, triggers and destructive edits are outside the live adapter.
+- Keep server settings, grants, comments, routines and data outside the manifest. They are outside drift checks. The [advanced sample](cmdControllers/mysql/mysql.yaml) covers offline validation. Partitioning, custom checks, composite foreign keys, triggers and destructive edits are outside the live adapter.
 - Use a trusted migration account with catalog visibility, table and index DDL permissions, `LOCK TABLES`, and read/write access to the reserved `_fusion_mysql_revisions` journal. Keep its contents private to that account. Fusion serializes writes with a database-specific named lock. Coordinate external DDL separately. Snapshots compare structure and cannot distinguish an identical table recreated outside Fusion.
 - Take a backup before applying changes. Rollback reverses schema additions and explicit renames. It cannot restore deleted data or reset counters. Table locks may block other sessions.
 
@@ -71,3 +71,13 @@ The lifecycle test has run against MySQL 8.4.13 and MariaDB 11.8.9. Use an isola
 FUSION_TEST_MYSQL='mysql://fusion@127.0.0.1:3306/mysql' \
   go test -race -count=1 ./internal/mysql
 ```
+
+## Foreign keys
+
+[mysql-orders.yaml](examples/mysql-orders.yaml) references a primary key of matching type. Use an explicit index starting with the child column or make that column the primary key. Fusion plans parents before children and rolls back in reverse order. It supports single-column references within one database, with `RESTRICT`, `NO ACTION`, `CASCADE` or `SET NULL` on nullable columns. Cycles, composite references and changes to existing foreign keys are blocked.
+
+## Online additions
+
+Use `plan --online --check --json` with an existing InnoDB table. Pass the same manifest with `apply --online --yes --expect-plan ID`. Fusion adds `ALGORITHM=INPLACE, LOCK=NONE` to each ALTER for nullable column or index additions. The server can reject unsupported combinations. Fusion stops instead of retrying with a stronger lock. Metadata lock waits and table rebuilds are still possible. The online command deadline is 30 minutes.
+
+If an online revision is interrupted, check history, resolve the cause and run a new online plan with the original manifest. Review the remaining steps and pass the new ID to online apply. You can also roll back a verified prefix of completed changes. Rollback can block writers.

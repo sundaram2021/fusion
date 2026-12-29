@@ -199,3 +199,6 @@ func plan(live, want schema) ([]change, []string) {
 	}
 	return steps, blocked
 }
+
+// ValidateLive compiles an already validated manifest without opening the target.
+func ValidateLive(data []byte) error { _, err := desired(data); return err }

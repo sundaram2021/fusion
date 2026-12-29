@@ -71,7 +71,7 @@ The server renames the existing column, preserving its values. Fusion checks the
 
 - Each ordinary table needs one primary key column. Columns are required unless marked `nullable: true`. A new column on an existing table must be nullable and have no default.
 - Supported types include integers, `serial`, `bigserial`, `boolean`, `real`, `double precision`, `numeric`, `decimal(p,s)`, `text`, `varchar(n)`, `date`, `timestamp`, `timestamptz`, `uuid`, `jsonb` and `bytea`. Timestamp columns accept `CURRENT_TIMESTAMP`. Use ASCII identifiers up to 63 characters starting with a letter or underscore.
-- Single-column unique constraints and named B-tree indexes are supported. Foreign keys, check expressions, partitioning, custom defaults and destructive edits are outside this live adapter. The [larger PostgreSQL example](cmdControllers/postgresql/postgres.yaml) demonstrates offline validation.
+- Single-column unique constraints and named B-tree indexes are supported. Arbitrary checks, composite foreign keys, partitioning, custom defaults and destructive edits are outside this live adapter. The [larger PostgreSQL example](cmdControllers/postgresql/postgres.yaml) demonstrates offline validation.
 - The URL selects the database. The database name, charset, collation, engine and server options in the manifest are descriptive. Drift checks cover table structure and supported indexes in `public`. They exclude roles, grants, views, comments, sequence values, server settings and other schemas.
 - Extra tables, incompatible columns and unsupported structures can appear as `BLOCKED` in a plan. They prevent the whole apply. Review the differences, then reconcile the manifest and database explicitly.
 
@@ -85,3 +85,24 @@ The opt-in lifecycle test creates and drops its own scratch database. Use a loca
 FUSION_TEST_POSTGRES='postgres://fusion@127.0.0.1:5432/postgres?sslmode=disable' \
   go test -race -count=1 ./internal/postgres
 ```
+
+## Foreign keys and integer checks
+
+[ledger.yaml](examples/ledger.yaml) adds a single-column foreign key and a named check. Fusion creates constraints after the tables and drops them first on rollback. Reference a primary or inline unique column of the same type. Supported actions are `NO ACTION`, `RESTRICT`, `CASCADE` and `SET NULL` on nullable columns. Checks compare one integer column with a non-negative integer of up to nine digits using `=`, `<>`, `<`, `>`, `<=` or `>=`. Changes to existing constraint definitions are blocked. Adding a constraint scans existing rows and can take locks.
+
+## Build an index online
+
+Use a direct PostgreSQL session or session pooling. Transaction pooling cannot preserve the session advisory lock. Start on a fresh scratch database selected by `FUSION_DB`.
+
+```sh
+./fusion apply -f examples/ledger.yaml --yes
+./fusion plan -f examples/ledger-index.yaml --online --check --json
+./fusion apply -f examples/ledger-index.yaml --online --yes --expect-plan '<reviewed-plan-id>'
+./fusion drift -f examples/ledger-index.yaml
+```
+
+This mode permits one new non-unique B-tree index on an existing table. Review the same mode you will deploy. The 30-minute command deadline and five-second lock wait limit can stop long builds. Concurrent builds may still wait for transactions and short metadata locks. Rollback uses normal table locks.
+
+Fusion journals intent before running `CREATE INDEX CONCURRENTLY` under a generated staging name. It checks the index and original schema, then renames the index and commits history together. If interrupted, inspect `history --json` for the pending revision and `staging_index`. Re-run the same online plan and reviewed apply when the staging index is absent or valid. If the original schema is intact and no staging index exists, a guarded rollback can cancel the pending revision.
+
+A failed build may leave an invalid staging index. Check the recorded name, table, definition and validity in the catalog with your database administrator. Reconcile the failed object before retrying. Fusion refuses to delete an unexpected index or proceed past a changed schema.

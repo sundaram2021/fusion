@@ -14,8 +14,11 @@ import (
 	"github.com/sundaram2021/fusionDB/internal/report"
 )
 
+var version = "dev"
+
 var rootCmd = &cobra.Command{
-	Use: "fusion", Short: "Plan, verify and reverse database schema migrations from YAML",
+	Version: version,
+	Use:     "fusion", Short: "Plan, verify and reverse database schema migrations from YAML",
 	Example:      "  fusion demo\n  fusion plan -f examples/shop.yaml --db shop.db\n  fusion history --db shop.db --json",
 	SilenceUsage: true,
 }

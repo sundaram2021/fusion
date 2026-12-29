@@ -13,12 +13,16 @@ type Change struct {
 }
 
 type Revision struct {
-	ID    int64  `json:"id"`
-	State string `json:"state"`
-	Steps int    `json:"steps"`
+	StagingIndex string `json:"staging_index,omitempty"`
+	ID           int64  `json:"id"`
+	State        string `json:"state"`
+	Steps        int    `json:"steps"`
 }
 
 type Result struct {
+	Copied    int64      `json:"copied,omitempty"`
+	Batches   int        `json:"batches,omitempty"`
+	Remaining *int64     `json:"remaining,omitempty"`
 	Documents *int64     `json:"documents,omitempty"`
 	PlanID    string     `json:"plan_id,omitempty"`
 	Operation string     `json:"operation"`

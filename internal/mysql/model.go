@@ -21,6 +21,7 @@ type table struct {
 	ColumnOrder []string
 	Columns     map[string]column
 	Indexes     map[string]index
+	Foreign     map[string]foreignKey `json:",omitempty"`
 	Unsupported bool
 }
 type column struct {
@@ -94,8 +95,8 @@ func desired(data []byte) (schema, error) {
 			return nil, errors.New("invalid, duplicate or reserved MySQL table name")
 		}
 		seen[key] = true
-		if len(t.Constraints)+len(t.ForeignKeys) > 0 || (t.Engine != "" && !strings.EqualFold(t.Engine, "innodb")) {
-			return nil, fmt.Errorf("%s: expected InnoDB without foreign keys or custom checks", t.Name)
+		if len(t.Constraints) > 0 || (t.Engine != "" && !strings.EqualFold(t.Engine, "innodb")) {
+			return nil, fmt.Errorf("%s: expected InnoDB without custom checks", t.Name)
 		}
 		tab := newTable(collation)
 		keys := 0
@@ -151,6 +152,9 @@ func desired(data []byte) (schema, error) {
 			tab.Indexes[i.Name] = index{i.Unique, i.Columns}
 		}
 		result[t.Name] = tab
+	}
+	if err := foreignKeys(result, s.Tables); err != nil {
+		return nil, err
 	}
 	return result, nil
 }
@@ -210,7 +214,11 @@ func plan(live, want schema) (steps []change, blocked []string) {
 			blocked = append(blocked, "unexpected table "+q(n))
 		}
 	}
-	for _, n := range sorted(want) {
+	names, err := ordered(want)
+	if err != nil {
+		return nil, []string{err.Error()}
+	}
+	for _, n := range names {
 		t, old := want[n], live[n]
 		var defs []string
 		if old == nil {
@@ -219,6 +227,9 @@ func plan(live, want schema) (steps []change, blocked []string) {
 			}
 			for _, i := range sorted(t.Indexes) {
 				defs = append(defs, t.Indexes[i].definition(i))
+			}
+			for _, name := range sorted(t.Foreign) {
+				defs = append(defs, t.Foreign[name].definition(name))
 			}
 			steps = append(steps, change{n, "CREATE TABLE " + q(n) + " (" + strings.Join(defs, ", ") + ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=" + t.Collation})
 			continue
@@ -252,9 +263,22 @@ func plan(live, want schema) (steps []change, blocked []string) {
 				defs = append(defs, "ADD "+t.Indexes[i].definition(i))
 			}
 		}
+		for _, name := range sorted(old.Foreign) {
+			if old.Foreign[name] != t.Foreign[name] {
+				blocked = append(blocked, "removed or changed foreign key "+q(name))
+			}
+		}
+		for _, name := range sorted(t.Foreign) {
+			if _, ok := old.Foreign[name]; !ok {
+				defs = append(defs, "ADD "+t.Foreign[name].definition(name))
+			}
+		}
 		if len(defs) > 0 {
 			steps = append(steps, change{n, "ALTER TABLE " + q(n) + " " + strings.Join(defs, ", ")})
 		}
 	}
 	return steps, blocked
 }
+
+// ValidateLive compiles an already validated manifest without opening the target.
+func ValidateLive(data []byte) error { _, err := desired(data); return err }

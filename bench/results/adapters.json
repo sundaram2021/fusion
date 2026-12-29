@@ -1,0 +1,31 @@
+{
+  "mysql": {
+    "rows": 1000000,
+    "online_apply_ms": 5386.759,
+    "rollback_verified": true
+  },
+  "mongodb": {
+    "documents": 250000,
+    "passes": [
+      {
+        "batches": 100,
+        "copied": 100000,
+        "remaining": 150000,
+        "apply_ms": 2858.995
+      },
+      {
+        "batches": 100,
+        "copied": 100000,
+        "remaining": 50000,
+        "apply_ms": 3153.752
+      },
+      {
+        "batches": 50,
+        "copied": 50000,
+        "remaining": 0,
+        "apply_ms": 1942.0
+      }
+    ],
+    "verified": true
+  }
+}

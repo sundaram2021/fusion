@@ -37,6 +37,8 @@ func dbError(err error) error {
 type revision struct {
 	Prior, After schema
 	Added        []change
+	Stage        string `json:",omitempty"`
+	Manifest     string `json:",omitempty"`
 }
 
 // Run accepts a validated manifest. Rollback reads the latest revision instead.
@@ -64,13 +66,38 @@ func Run(ctx context.Context, operation string, data []byte, target string, yes 
 		return dbError(err)
 	}
 	defer db.Close()
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	timeout := 30 * time.Second
+	online := report.Online(ctx)
+	if online {
+		if operation != "plan" && (operation != "apply" || !report.Approved(ctx)) {
+			return errors.New("online writes require a reviewed plan")
+		}
+		timeout = 30 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	opts := &sql.TxOptions{ReadOnly: !write, Isolation: sql.LevelRepeatableRead}
 	if write {
 		opts.Isolation = sql.LevelReadCommitted
 	}
-	tx, err := db.BeginTx(ctx, opts)
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return dbError(err)
+	}
+	defer conn.Close()
+	if online && write {
+		var ok bool
+		if err := conn.QueryRowContext(ctx, "SELECT pg_try_advisory_lock(174273,837471)").Scan(&ok); err != nil {
+			return dbError(err)
+		}
+		if !ok {
+			return errors.New("another Fusion migration is running")
+		}
+		if _, err := conn.ExecContext(ctx, "SET search_path=pg_catalog; SET row_security=off; SET lock_timeout='5s'"); err != nil {
+			return dbError(err)
+		}
+	}
+	tx, err := conn.BeginTx(ctx, opts)
 	if err != nil {
 		return dbError(err)
 	}
@@ -93,6 +120,33 @@ func Run(ctx context.Context, operation string, data []byte, target string, yes 
 	live, err := inspect(ctx, tx)
 	if err != nil {
 		return dbError(err)
+	}
+	pending, rev, err := pendingBuild(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if online {
+		return onlineIndex(ctx, conn, tx, live, want, operation, target, data, out, pending, rev)
+	}
+	if pending != 0 {
+		if operation == "drift" {
+			report.Block(out, errPending.Error())
+			return ErrDrift
+		}
+		if operation != "rollback" || !reflect.DeepEqual(live, rev.Prior) {
+			return errPending
+		}
+		if err := report.CheckRevision(ctx, pending); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM fusion_meta.revisions WHERE id=$1", pending); err != nil {
+			return dbError(err)
+		}
+		if err := tx.Commit(); err != nil {
+			return dbError(err)
+		}
+		fmt.Fprintln(out, "Canceled unstarted online revision")
+		return nil
 	}
 	if operation == "rollback" {
 		return rollback(ctx, tx, live, out)
@@ -118,6 +172,8 @@ func Run(ctx context.Context, operation string, data []byte, target string, yes 
 	}
 	for _, c := range changes {
 		switch {
+		case c.Constraint != "":
+			report.Add(out, "add constraint", c.Table+"."+c.Constraint)
 		case c.From != "":
 			report.Add(out, "rename column", c.Table+"."+c.From+" to "+c.Column)
 		case c.Column != "":
@@ -246,7 +302,12 @@ func rollback(ctx context.Context, tx *sql.Tx, live schema, out io.Writer) error
 		c := rev.Added[i]
 		table := relation(c.Table)
 		var ddl string
-		if c.From != "" {
+		if c.Constraint != "" {
+			if !identifier.MatchString(c.Constraint) || live[c.Table].Constraints[c.Constraint].OID == 0 {
+				return errChanged
+			}
+			ddl = "ALTER TABLE " + table + " DROP CONSTRAINT " + quote(c.Constraint)
+		} else if c.From != "" {
 			if !identifier.MatchString(c.From) || !identifier.MatchString(c.Column) || live[c.Table].Columns[c.Column].Number == 0 {
 				return errChanged
 			}
@@ -326,7 +387,11 @@ func history(ctx context.Context, tx *sql.Tx, out io.Writer) error {
 		if json.Unmarshal(raw, &rev) != nil || len(rev.Added) == 0 {
 			return errors.New("invalid PostgreSQL revision")
 		}
-		entries = append(entries, report.Revision{ID: id, State: "applied", Steps: len(rev.Added)})
+		state := "applied"
+		if rev.Stage != "" {
+			state = "pending"
+		}
+		entries = append(entries, report.Revision{ID: id, State: state, Steps: len(rev.Added), StagingIndex: rev.Stage})
 	}
 	if err := rows.Err(); err != nil {
 		return dbError(err)

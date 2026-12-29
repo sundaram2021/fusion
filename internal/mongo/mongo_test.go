@@ -175,6 +175,37 @@ func TestMongoLifecycle(t *testing.T) {
 	if n, err := orders.CountDocuments(ctx, bson.M{"reference": "a", "note": "a"}); err != nil || n != 1 {
 		t.Fatal("backfill lost data", err)
 	}
+	// Stop after a bounded batch and resume without overwriting prior work.
+	for _, v := range []string{"one", "two", "three", "four", "five"} {
+		if _, err := orders.InsertOne(ctx, bson.M{"customer": "batch", "reference": v}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	chunk := bf
+	chunk.BatchSize, chunk.MaxBatches = 2, 1
+	for _, left := range []int64{3, 1, 0} {
+		plan := report.New("backfill")
+		if err := chunk.Run(ctx, u.String(), false, plan); err != nil {
+			t.Fatal(err)
+		}
+		approve, err := report.WithReview(ctx, plan.PlanID, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := bf.Run(approve, u.String(), true, report.New("backfill")); !errors.Is(err, report.ErrStale) {
+			t.Fatal(err)
+		}
+		res := report.New("backfill")
+		if err := chunk.Run(approve, u.String(), true, res); err != nil || res.Remaining == nil || *res.Remaining != left || res.Batches != 1 || (res.Status == "partial") != (left > 0) {
+			t.Fatal(res, err)
+		}
+	}
+	if n, err := orders.CountDocuments(ctx, bson.M{"customer": "batch", "$expr": bson.M{"$eq": bson.A{"$reference", "$note"}}}); err != nil || n != 5 {
+		t.Fatal(n, err)
+	}
+	if _, err := orders.DeleteMany(ctx, bson.M{"customer": "batch"}); err != nil {
+		t.Fatal(err)
+	}
 	ok("apply", required)
 	ok("drift", required)
 	if _, err := orders.InsertOne(ctx, bson.M{"customer": "x", "reference": "b"}); err == nil {
