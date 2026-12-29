@@ -1,0 +1,11 @@
+[
+  {
+    "rows": 5000000,
+    "forced_exits": 10,
+    "contenders": {
+      "committed": 1,
+      "busy": 0,
+      "stale": 63
+    }
+  }
+]

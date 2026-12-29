@@ -85,6 +85,15 @@ func Run(ctx context.Context, operation string, data []byte, target string, yes 
 		return dbError(err)
 	}
 	defer conn.Close()
+	if write {
+		var readOnly bool
+		if err := conn.QueryRowContext(ctx, "SELECT pg_is_in_recovery() OR current_setting('transaction_read_only')::boolean").Scan(&readOnly); err != nil {
+			return dbError(err)
+		}
+		if readOnly {
+			return errors.New("PostgreSQL target is read-only. Confirm the promoted primary and review a new plan")
+		}
+	}
 	if online && write {
 		var ok bool
 		if err := conn.QueryRowContext(ctx, "SELECT pg_try_advisory_lock(174273,837471)").Scan(&ok); err != nil {

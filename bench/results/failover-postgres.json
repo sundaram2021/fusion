@@ -1,0 +1,35 @@
+[
+  {
+    "engine": "postgresql",
+    "version": "17.5",
+    "nodes": 2,
+    "rows": 1000000,
+    "replication": "synchronous remote_apply",
+    "promotion_ms": 214,
+    "verified_apply_ms": 981,
+    "stale_rejected": true,
+    "rollback": true
+  },
+  {
+    "engine": "postgresql",
+    "version": "17.5",
+    "nodes": 2,
+    "rows": 1000000,
+    "replication": "synchronous remote_apply",
+    "promotion_ms": 216,
+    "verified_apply_ms": 672,
+    "stale_rejected": true,
+    "rollback": true
+  },
+  {
+    "engine": "postgresql",
+    "version": "17.5",
+    "nodes": 2,
+    "rows": 1000000,
+    "replication": "synchronous remote_apply",
+    "promotion_ms": 206,
+    "verified_apply_ms": 693,
+    "stale_rejected": true,
+    "rollback": true
+  }
+]

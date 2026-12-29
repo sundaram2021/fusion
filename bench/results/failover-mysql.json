@@ -1,0 +1,38 @@
+[
+  {
+    "engine": "mysql",
+    "version": "8.4.5",
+    "rows": 1000000,
+    "nodes": 2,
+    "replication": "GTID async, verified catch-up",
+    "promotion_ms": 133,
+    "verified_apply_ms": 1476,
+    "stale_rejected": true,
+    "read_only_rejected": true,
+    "rollback": true
+  },
+  {
+    "engine": "mysql",
+    "version": "8.4.5",
+    "rows": 1000000,
+    "nodes": 2,
+    "replication": "GTID async, verified catch-up",
+    "promotion_ms": 136,
+    "verified_apply_ms": 1618,
+    "stale_rejected": true,
+    "read_only_rejected": true,
+    "rollback": true
+  },
+  {
+    "engine": "mysql",
+    "version": "8.4.5",
+    "rows": 1000000,
+    "nodes": 2,
+    "replication": "GTID async, verified catch-up",
+    "promotion_ms": 380,
+    "verified_apply_ms": 1716,
+    "stale_rejected": true,
+    "read_only_rejected": true,
+    "rollback": true
+  }
+]

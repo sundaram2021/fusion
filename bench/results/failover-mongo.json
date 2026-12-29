@@ -1,0 +1,41 @@
+[
+  {
+    "engine": "mongodb",
+    "version": "7.0.16",
+    "nodes": 3,
+    "documents": 250000,
+    "replication": "replica set, majority writes",
+    "promotion_ms": 2629,
+    "verified_apply_ms": 22080,
+    "initial_exit": 1,
+    "resumed": 249500,
+    "stale_rejected": true,
+    "rollback": true
+  },
+  {
+    "engine": "mongodb",
+    "version": "7.0.16",
+    "nodes": 3,
+    "documents": 250000,
+    "replication": "replica set, majority writes",
+    "promotion_ms": 2693,
+    "verified_apply_ms": 19466,
+    "initial_exit": 1,
+    "resumed": 249500,
+    "stale_rejected": true,
+    "rollback": true
+  },
+  {
+    "engine": "mongodb",
+    "version": "7.0.16",
+    "nodes": 3,
+    "documents": 250000,
+    "replication": "replica set, majority writes",
+    "promotion_ms": 2166,
+    "verified_apply_ms": 31534,
+    "initial_exit": 1,
+    "resumed": 249500,
+    "stale_rejected": true,
+    "rollback": true
+  }
+]

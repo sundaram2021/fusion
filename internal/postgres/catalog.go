@@ -34,7 +34,8 @@ const indexQuery = `
 SELECT c.relname,x.relname,x.oid::bigint,i.indisunique,COALESCE(con.contype::text,''),
  ARRAY(SELECT a.attname FROM unnest(i.indkey) WITH ORDINALITY k(num,pos)
        JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum=k.num ORDER BY k.pos),
- am.amname<>'btree' OR NOT i.indisvalid OR NOT i.indisready OR i.indpred IS NOT NULL
+ NOT i.indisvalid OR NOT i.indisready,
+ am.amname<>'btree' OR i.indpred IS NOT NULL OR i.indisreplident OR i.indisclustered
  OR i.indexprs IS NOT NULL OR i.indnkeyatts<>i.indnatts
  OR COALESCE((to_jsonb(i)->>'indnullsnotdistinct')::boolean,false)
  OR EXISTS (SELECT FROM unnest(i.indkey) WITH ORDINALITY k(num,pos)
@@ -104,14 +105,14 @@ func inspect(ctx context.Context, tx *sql.Tx) (schema, error) {
 		var table, name, kind string
 		var idx index
 		var unsupported bool
-		if err := rows.Scan(&table, &name, &idx.OID, &idx.Unique, &kind, pq.Array(&idx.Columns), &unsupported); err != nil {
+		if err := rows.Scan(&table, &name, &idx.OID, &idx.Unique, &kind, pq.Array(&idx.Columns), &idx.Invalid, &unsupported); err != nil {
 			return nil, err
 		}
 		t := state[table]
 		if t == nil {
 			return nil, errChanged
 		}
-		if unsupported || (kind != "" && len(idx.Columns) != 1) {
+		if unsupported || (kind != "" && (len(idx.Columns) != 1 || idx.Invalid)) {
 			t.Unsupported = true
 		} else if kind == "" {
 			t.Indexes[name] = idx

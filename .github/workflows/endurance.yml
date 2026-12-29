@@ -1,0 +1,99 @@
+name: Endurance
+"on":
+  push:
+    branches: [main]
+    paths: [bench/soak.py, .github/workflows/endurance.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  soak:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'Run four-hour Fusion endurance tests')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 295
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {engine: postgres, workers: 64}
+          - {engine: mysql, workers: 32}
+          - {engine: mongo, workers: 24}
+          - {engine: sqlite, workers: 8}
+    env:
+      PGPORT: 35432
+      PGUSER: postgres
+      MYSQL_PORT: 33306
+      MONGO_PORT: 37017
+      ENGINE: ${{ matrix.engine }}
+      WORKERS: ${{ matrix.workers }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Build and start a private disposable database
+        run: |
+          go build -o fusion .
+          python -m pip install -q psycopg2-binary PyMySQL pymongo
+          case "$ENGINE" in
+            postgres)
+              docker run -d --name db -p 127.0.0.1:35432:5432 -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17
+              ;;
+            mysql)
+              docker run -d --name db -p 127.0.0.1:33306:3306 -e MYSQL_ALLOW_EMPTY_PASSWORD=yes -e MYSQL_ROOT_HOST=% mysql:8.4 --binlog-expire-logs-seconds=300 --max-binlog-size=33554432
+              ;;
+            mongo)
+              docker run -d --name db -p 127.0.0.1:37017:27017 mongo:7
+              ;;
+            sqlite) exit 0 ;;
+          esac
+          for i in {1..90}; do
+            case "$ENGINE" in
+              postgres) docker exec db pg_isready -h 127.0.0.1 -U postgres && exit 0 ;;
+              mysql) docker exec db mysql -h 127.0.0.1 -uroot -e 'SELECT 1' && exit 0 ;;
+              mongo) docker exec db mongosh --quiet --eval 'db.adminCommand({ping:1})' && exit 0 ;;
+            esac
+            sleep 2
+          done
+          exit 1
+      - name: Exercise migrations under continuous writes for four hours
+        run: |
+          mkdir -p results
+          python bench/soak.py "$ENGINE" --rows 1000000 --workers "$WORKERS" --seconds 14400 --interval 60 --output "results/soak-$ENGINE.json"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: soak-${{ matrix.engine }}
+          path: results/*.json
+          if-no-files-found: error
+      - name: Clean up test server
+        if: always() && matrix.engine != 'sqlite'
+        run: docker rm -f db || true
+
+  record:
+    needs: soak
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Run four-hour Fusion endurance tests')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: soak-*
+          path: bench/results
+          merge-multiple: true
+      - name: Publish only complete, verified measurements on the tested revision
+        run: |
+          python3 bench/summarize.py
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add Readme.md bench/results/soak-*.json
+          git commit -m 'Document the four-hour database workloads and verified write counts'
+          git push origin HEAD:refs/heads/main

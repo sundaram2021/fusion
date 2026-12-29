@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"regexp"
 	"strings"
 
 	"github.com/sundaram2021/fusionDB/internal/report"
@@ -52,26 +53,44 @@ func pendingBuild(ctx context.Context, tx *sql.Tx) (int64, revision, error) {
 	return id, r, nil
 }
 
-func staged(live schema, r revision, want schema) (bool, error) {
+var generatedStage = regexp.MustCompile(`^fusion_build_[0-9a-f]{24}$`)
+
+type stageState int
+
+const (
+	absent stageState = iota
+	complete
+	invalid
+)
+
+func staged(live schema, r revision, want schema) (stageState, error) {
 	c := r.Added[0]
 	if live[c.Table] == nil || want[c.Table] == nil || r.Prior[c.Table] == nil {
-		return false, errChanged
+		return absent, errChanged
 	}
 	idx, ok := live[c.Table].Indexes[r.Stage]
 	if !ok {
 		if !reflect.DeepEqual(live, r.Prior) {
-			return false, errChanged
+			return absent, errChanged
 		}
-		return false, nil
+		return absent, nil
 	}
 	delete(live[c.Table].Indexes, r.Stage)
 	defer func() { live[c.Table].Indexes[r.Stage] = idx }()
 	candidate := idx
 	candidate.OID = 0
+	candidate.Invalid = false
 	if !reflect.DeepEqual(live, r.Prior) || !reflect.DeepEqual(candidate, want[c.Table].Indexes[c.Index]) {
-		return false, fmt.Errorf("inspect staging index %s before retrying: %w", quote(r.Stage), errChanged)
+		return absent, fmt.Errorf("inspect staging index %s before retrying: %w", quote(r.Stage), errChanged)
 	}
-	return true, nil
+	if idx.Invalid {
+		// Limit cleanup to a generated, non-unique artifact of this intent.
+		if idx.Unique || idx.OID <= 0 || !generatedStage.MatchString(r.Stage) || r.Stage == c.Index {
+			return absent, errChanged
+		}
+		return invalid, nil
+	}
+	return complete, nil
 }
 
 // The connection holds the same advisory lock as transactional migrations,
@@ -92,20 +111,28 @@ func onlineIndex(ctx context.Context, conn *sql.Conn, tx *sql.Tx, live, want sch
 		report.Block(out, reason)
 		fmt.Fprintln(out, "BLOCKED:", reason)
 	}
-	ready := false
+	stage := absent
 	if id != 0 {
 		var err error
-		ready, err = staged(live, r, want)
+		stage, err = staged(live, r, want)
 		if err != nil {
 			return err
 		}
+	}
+	var approval any = prior
+	if len(blocked) == 0 && stage == invalid {
+		// Bind a fresh approval to the exact invalid index OID, original
+		// snapshot and pending revision. A pre-failure plan cannot drop it.
+		approval = []any{"replace-invalid-v1", id, prior, live}
+		report.Add(out, "replace invalid staging index", r.Stage)
+		fmt.Fprintln(out, "DROP INDEX CONCURRENTLY "+relation(r.Stage)+";")
 	}
 	if len(blocked) == 0 && len(steps) == 1 {
 		c := steps[0]
 		report.Add(out, "create index concurrently", c.Table+"."+c.Index)
 		fmt.Fprintln(out, strings.Replace(c.sql, "CREATE INDEX ", "CREATE INDEX CONCURRENTLY ", 1)+";")
 	}
-	if err := report.Review(ctx, out, op, "postgresql", target, data, prior, len(blocked) > 0); err != nil {
+	if err := report.Review(ctx, out, op, "postgresql", target, data, approval, len(blocked) > 0); err != nil {
 		return err
 	}
 	if op == "plan" {
@@ -139,7 +166,12 @@ func onlineIndex(ctx context.Context, conn *sql.Conn, tx *sql.Tx, live, want sch
 	if err := tx.Commit(); err != nil {
 		return dbError(err)
 	}
-	if !ready {
+	if stage == invalid {
+		if _, err := conn.ExecContext(ctx, "DROP INDEX CONCURRENTLY "+relation(r.Stage)); err != nil {
+			return fmt.Errorf("could not remove invalid staging index, inspect history and re-plan: %w", dbError(err))
+		}
+	}
+	if stage != complete {
 		ddl := strings.Replace(c.sql, "CREATE INDEX "+quote(c.Index), "CREATE INDEX CONCURRENTLY "+quote(r.Stage), 1)
 		if _, err := conn.ExecContext(ctx, ddl); err != nil {
 			return fmt.Errorf("pending build %s, inspect before retry: %w", quote(r.Stage), dbError(err))
@@ -161,7 +193,7 @@ func onlineIndex(ctx context.Context, conn *sql.Conn, tx *sql.Tx, live, want sch
 	}
 	if ok, err := staged(state, r, want); err != nil {
 		return err
-	} else if !ok {
+	} else if ok != complete {
 		return errChanged
 	}
 	if _, err = finish.ExecContext(ctx, "ALTER INDEX "+relation(r.Stage)+" RENAME TO "+quote(c.Index)); err != nil {

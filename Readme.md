@@ -88,9 +88,28 @@ On five million PostgreSQL rows with 64 concurrent writers, `--online` kept writ
 | Transactional | 2.51 s | 2,446 ms | 2,419 ms |
 | Online | 8.73 s | 21.48 ms | 69.83 ms |
 
-All **281,297 acknowledged writes** were accounted for. Each 64-process migration race committed exactly once. SQLite recovered from five forced exits, MySQL rolled back a million-row schema change, and MongoDB copied and verified 250,000 fields across three passes.
+All **281,297 acknowledged writes** were accounted for. Each 64-process migration race committed exactly once. MySQL rolled back a million-row schema change, and MongoDB copied and verified 250,000 fields across three passes.
 
 [Reproduce the benchmarks](bench/README.md#reproduce) · [CLI timings](bench/results/comparison.csv) · [Concurrency and recovery](bench/results/stress.json) · [MySQL and MongoDB](bench/results/adapters.json)
+
+### When the primary fails
+
+All **nine failover drills** rejected the old approval, finished the interrupted work with a fresh plan and passed data, drift and rollback checks. These are medians from three runs per engine. Both timers start when the primary is stopped.
+
+| Engine | Work interrupted | Writable primary | Work resumed and completed |
+| --- | --- | ---: | ---: |
+| [PostgreSQL](bench/results/failover-postgres.json) | 2 nodes · 1M rows · concurrent index | 0.214 s | 0.693 s |
+| [MySQL](bench/results/failover-mysql.json) | 2 nodes · 1M rows · second ALTER | 0.136 s | 1.618 s |
+| [MongoDB](bench/results/failover-mongo.json) | 3 nodes · 250k documents · field copy | 2.629 s | 22.080 s |
+
+The replicas ran as separate processes on one Linux host. PostgreSQL used synchronous replication. MySQL caught up before failure. MongoDB elected its own replacement. The harness promoted the SQL replicas and approved fresh plans immediately. These timings exclude human review and are specific to this setup.
+
+[SQLite](bench/results/recovery-sqlite.json) passed ten forced exits on five million rows. One of 64 competing migrations committed and the other 63 rejected a stale approval.
+
+[Failover method and limits](bench/README.md#failover-drills) · [Recovery steps](docs/operations.md#recovery) · [Endurance workload](bench/README.md#endurance)
+
+<!-- endurance:start -->
+<!-- endurance:end -->
 
 ## Contributing
 

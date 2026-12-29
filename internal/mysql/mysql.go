@@ -104,8 +104,12 @@ func Run(ctx context.Context, operation string, data []byte, target string, yes 
 	if write {
 		var dbname string
 		var caseMode int
-		if err := conn.QueryRowContext(ctx, "SELECT DATABASE(), @@lower_case_table_names").Scan(&dbname, &caseMode); err != nil {
+		var readOnly bool
+		if err := conn.QueryRowContext(ctx, "SELECT DATABASE(), @@lower_case_table_names, @@global.read_only").Scan(&dbname, &caseMode, &readOnly); err != nil {
 			return dbError(err)
+		}
+		if readOnly {
+			return errors.New("MySQL target is read-only. Confirm the promoted primary and review a new plan")
 		}
 		switch strings.ToLower(dbname) {
 		case "mysql", "sys", "performance_schema", "information_schema":

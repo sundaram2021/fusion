@@ -26,9 +26,13 @@ Append `--json` for structured output. Check both the exit code and `status` for
 
 ## Recovery
 
+If a connection drops, the commit outcome can be unknown. Stop the deployment and pause other schema changes. Use your database or cluster manager to fence the old writer, check replication progress and confirm one writable primary. Resolve any missing transactions before continuing. Fusion does not promote nodes or reconcile divergent histories.
+
+Point `FUSION_DB` at the confirmed writer, inspect `history --json` and compare the live schema with the original manifest. Re-plan and review the remaining work even if a proxy kept the same address. Never replay an apply or rollback on a timer. Wait for any active MongoDB migration lease to expire. After recovery check drift, data invariants and application reads and writes before resuming deployment.
+
 | Engine | First action after interruption |
 | --- | --- |
-| [PostgreSQL](../PostgreSQL.md) | Inspect `history --json`. Transactional DDL commits with its journal. Resume a pending online index with the original manifest and online approval. |
+| [PostgreSQL](../PostgreSQL.md) | Inspect `history --json`. Transactional DDL commits with its journal. Resume a pending online index with the original manifest and a fresh online approval. |
 | [MySQL](../MySQL.md) | Check the committed table changes. Correct the failed step, then use the original manifest and mode or reverse a known prefix. |
 | [MongoDB](../MongoDB.md) | Inspect the latest checkpoint before rolling back. For partial field copies, pause writers and preview the remaining work. |
 | [SQLite](../SQLite.md) | Check drift and history. Restore archived column removals to a new file and verify data before switching. |

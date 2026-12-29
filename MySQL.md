@@ -81,3 +81,7 @@ FUSION_TEST_MYSQL='mysql://fusion@127.0.0.1:3306/mysql' \
 Use `plan --online --check --json` with an existing InnoDB table. Pass the same manifest with `apply --online --yes --expect-plan ID`. Fusion adds `ALGORITHM=INPLACE, LOCK=NONE` to each ALTER for nullable column or index additions. The server can reject unsupported combinations. Fusion stops instead of retrying with a stronger lock. Metadata lock waits and table rebuilds are still possible. The online command deadline is 30 minutes.
 
 If an online revision is interrupted, check history, resolve the cause and run a new online plan with the original manifest. Review the remaining steps and pass the new ID to online apply. You can also roll back a verified prefix of completed changes. Rollback can block writers.
+
+## Changing primaries
+
+Fusion checks the server's global `read_only` setting before applying or rolling back, including for privileged users. After a failure, fence the old primary and confirm the replacement has all required transactions and is writable. Repoint `FUSION_DB`, inspect history and review a fresh plan. A server can change roles after the initial check. Keep database-level fencing enabled and coordinate promotions with the deployment process.

@@ -31,6 +31,7 @@ type column struct {
 	Primary, Unique, Required, Serial, CurrentTime bool
 }
 type index struct {
+	Invalid bool `json:",omitempty"`
 	OID     int64
 	Columns []string
 	Unique  bool

@@ -1,6 +1,6 @@
 # Fusion benchmarks
 
-These are end-to-end measurements on a single Linux x86-64 host with nine visible CPUs (Intel Xeon Platinum 8573C), about 9.7 GiB of visible RAM, local storage and loopback networking. The database and CLI shared the machine. Fusion was built with Go 1.27.5, CGO enabled and `GOMAXPROCS=6`. The runs used disposable databases. Shared-host scheduling, caches and JVM startup affect the results.
+Except for the separate endurance runners, the measurements used a single Linux x86-64 host with nine visible CPUs (Intel Xeon Platinum 8573C), about 9.7 GiB of visible RAM, local storage and loopback networking. The database and CLI shared the machine. Fusion was built with Go 1.27.5, CGO enabled and `GOMAXPROCS=6`. The runs used disposable databases. Shared-host scheduling, caches and JVM startup affect the results.
 
 [Raw comparison](results/comparison.csv) · [Write latency and recovery](results/stress.json) · [MySQL and MongoDB](results/adapters.json)
 
@@ -68,3 +68,43 @@ python bench/adapters.py --rows 1000000 --documents 250000 --output local-result
 ```
 
 Output paths must be new. Each script drops only its own uniquely named scratch databases on normal exit or a handled failure. For a quick check reduce the row count, workers and runs. Review the machine-readable results before comparing builds.
+
+## Failover drills
+
+Each drill starts a fresh cluster on loopback with separate processes, data directories and ports. Only the test primary is stopped. Time starts at the stop request. Promotion ends at confirmation from the replacement. Recovery includes promotion, rejection of the old approval, re-planning and successful execution through the resumed CLI exit. The test drives the new approval immediately. Operator response time, DNS propagation, subsequent data checks and rollback are outside that interval.
+
+| Topology | Interruption and verification |
+| --- | --- |
+| [PostgreSQL 17.5](results/failover-postgres.json) | Two nodes with synchronous physical streaming and `remote_apply`. Hold an uncommitted update until the standby sees an invalid staging index. Stop the primary immediately, promote the standby and rebuild under fresh approval. Check the valid index, journal, row count and amount sum. |
+| [MySQL 8.4.5](results/failover-mysql.json) | Two nodes with asynchronous GTID replication. Wait for the replica to execute all source GTIDs, including a committed column addition, then kill the source while the next ALTER waits for a metadata lock. Promote manually and add only the missing index. Check history, row count and amount sum. No replication lag at injection. |
+| [MongoDB 7.0.16](results/failover-mongo.json) | Three voting members, majority writes, 2.5 s election timeout. Kill the primary after observing the first 500-document batch. Wait for election and respect any outstanding lease. Resume the copy, compare every source and destination to the document ID, then deploy and roll back a validator. |
+
+All three drills verify drift after apply and after rollback. The [SQLite drill](results/recovery-sqlite.json) stops the CLI ten times during a rollback-journal transaction on five million rows. It checks drift, history and file integrity after each crash. Then 64 processes compete for one approved migration. The drills do not cover host loss, network partitions, divergent histories, stale replicas or regional outages. The database operator owns failover and fencing. See [recovery steps](../docs/operations.md#recovery).
+
+With the build and Python dependencies above, use an unprivileged Linux account in an isolated environment. Put PostgreSQL's `initdb`, `postgres` and `pg_ctl`, the MySQL distribution's `bin/mysqld` and `mongod` on PATH. These ephemeral servers allow local access without passwords. Give the temporary directory enough disk space and run drills sequentially.
+
+```sh
+python bench/failover.py postgres --rows 1000000 --runs 3 --output local-results/failover-postgres.json
+python bench/failover.py mysql --rows 1000000 --runs 3 --output local-results/failover-mysql.json
+python bench/failover.py mongo --rows 250000 --runs 3 --output local-results/failover-mongo.json
+python bench/failover.py sqlite --rows 5000000 --output local-results/recovery-sqlite.json
+```
+
+## Endurance
+
+Run [Endurance](../.github/workflows/endurance.yml) from GitHub Actions to collect four independent artifacts. Manual runs leave the repository unchanged. The workflow builds Fusion on each Ubuntu runner. The PostgreSQL, MySQL and MongoDB jobs each start one loopback-only Docker server. SQLite uses a temporary WAL database. Each engine starts with one million records. Seeding and the final scan are outside the timed interval.
+
+Workers own disjoint keys and continuously increment a counter and read it back, with no client think time. Each pair is checked immediately. Once per minute, a separate CLI sequence plans the addition of an index on that counter, applies the approved change, checks drift and history, rolls back the expected revision and checks drift again. PostgreSQL and MySQL use online apply. Lock waits and rollback delays count towards application latency. Timings include CLI startup.
+
+At shutdown the harness reconstructs every expected value from per-worker completion counts, scans the entire table or collection and runs SQLite's integrity check. A mismatch, failed command or worker exception fails the job. The raw files include per-cycle apply times, worker counts and pair latency histograms with 5% geometric buckets in microseconds. SQLite's version field identifies the Python traffic driver library. This is a synthetic workload with a single client process, local storage and a hot index. It does not model production traffic distribution or measure peak server capacity.
+
+For a local run use Python 3.11+ and the disposable loopback servers from the workflow. Run from the repository root with new output paths.
+
+```sh
+PGPORT=35432 python bench/soak.py postgres --workers 64 --output local-results/soak-postgres.json
+MYSQL_PORT=33306 python bench/soak.py mysql --workers 32 --output local-results/soak-mysql.json
+MONGO_PORT=37017 python bench/soak.py mongo --workers 24 --output local-results/soak-mongo.json
+python bench/soak.py sqlite --workers 8 --output local-results/soak-sqlite.json
+```
+
+The default duration is 14,400 seconds per engine. For a smoke test add `--seconds 90 --interval 15 --rows 100000`. Only complete runs with at least 200 verified cycles per engine qualify for the generated README table.

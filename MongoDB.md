@@ -92,6 +92,10 @@ MongoDB schema commands run individually. Fusion records a checkpoint after each
 
 Rollback refuses to remove a populated collection. When reversing a collection creation, it renames the empty collection under `_fusion_archive_` so any write racing with the check remains recoverable. These archives, system collections and Fusion's journal are excluded from drift checks. Review archives separately before deciding when to remove them.
 
+## Replica set recovery
+
+Use a replica set URI with multiple seeds and the correct `replicaSet` name. Fusion requests primary reads and majority writes. If the primary changes while a backfill is running, wait for a writable primary, pause application writers and check the destination values. An interrupted command may leave its two-minute lease behind. Allow it to expire and keep clocks synchronized. Preview with the original flags, review the number of missing destinations and use the new plan ID to resume. Reconcile any conflicting values before retrying. Rolling back a validator does not undo a field copy.
+
 ## Integration test
 
 The local test uses a newly generated database, exercises real inserts, rejected documents, reviewed backfills, stricter validators, unique-index failures, partial recovery and external drift, and removes its test database afterward.

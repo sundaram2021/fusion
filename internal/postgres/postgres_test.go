@@ -307,3 +307,54 @@ func TestOnlineLifecycle(t *testing.T) {
 		t.Fatal(r)
 	}
 }
+
+func TestInvalidStageRequiresNewApproval(t *testing.T) {
+	prior := schema{"orders": newTable()}
+	prior["orders"].OID = 12
+	target := schema{"orders": newTable()}
+	target["orders"].Indexes["orders_amount"] = index{Columns: []string{"amount"}}
+	current := schema{"orders": newTable()}
+	current["orders"].OID = 12
+	data := []byte("online manifest")
+	r := revision{Prior: prior, Stage: "fusion_build_000000000000000000000001", Manifest: manifestID(data), Added: []change{{Table: "orders", Index: "orders_amount"}}}
+	ctx := report.WithOnline(context.Background())
+	uri := "postgres://localhost/shop"
+	original := report.New("plan")
+	if err := report.Review(ctx, original, "plan", "postgresql", uri, data, prior, false); err != nil {
+		t.Fatal(err)
+	}
+	idx := index{Columns: []string{"amount"}, OID: 20, Invalid: true}
+	current["orders"].Indexes[r.Stage] = idx
+	review := report.New("plan")
+	if err := onlineIndex(ctx, nil, nil, current, target, "plan", uri, data, review, 2, r); err != nil {
+		t.Fatal(err)
+	}
+	if review.PlanID == original.PlanID || len(review.Changes) != 2 || review.Changes[0].Action != "replace invalid staging index" {
+		t.Fatalf("missing explicit approval: %+v", review)
+	}
+	stale := func(id string) {
+		t.Helper()
+		approved, err := report.WithReview(ctx, id, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := onlineIndex(approved, nil, nil, current, target, "apply", uri, data, io.Discard, 2, r); !errors.Is(err, report.ErrStale) {
+			t.Fatal(err)
+		}
+	}
+	stale(original.PlanID)
+	idx.OID++
+	current["orders"].Indexes[r.Stage] = idx
+	stale(review.PlanID)
+	for _, wrong := range []index{{OID: 30, Invalid: true, Columns: []string{"id"}}, {OID: 31, Invalid: true, Unique: true, Columns: idx.Columns}} {
+		current["orders"].Indexes[r.Stage] = wrong
+		if _, err := staged(current, r, target); !errors.Is(err, errChanged) {
+			t.Fatal("unexpected stage accepted", err)
+		}
+	}
+	current["orders"].Indexes[r.Stage] = idx
+	current["orders"].OID++
+	if _, err := staged(current, r, target); !errors.Is(err, errChanged) {
+		t.Fatal("recreated table accepted", err)
+	}
+}
