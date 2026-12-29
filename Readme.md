@@ -111,6 +111,18 @@ In [three more PostgreSQL failovers](bench/results/failover-postgres-loaded.json
 [Failover method and limits](bench/README.md#failover-drills) · [Recovery steps](docs/operations.md#recovery) · [Endurance workload](bench/README.md#endurance)
 
 <!-- endurance:start -->
+### Four hours of continuous writes
+
+[Run 52498926668](https://github.com/sundaram2021/fusion/actions/runs/52498926668) exercised each engine on a separate Linux runner with one million rows or documents. Each worker incremented a value, then read it back. Fusion repeatedly planned, added, verified and rolled back an index while those workers ran.
+
+| Engine | Workers | Verified writes | p99 write + read¹ | Cycles | Median apply |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [PostgreSQL](bench/results/soak-postgres.json) | 64 | 72,765,020 | 37.75 ms | 240 | 1,424.2 ms |
+| [MySQL](bench/results/soak-mysql.json) | 32 | 67,179,876 | 17.29 ms | 240 | 1,311.4 ms |
+| [MongoDB](bench/results/soak-mongo.json) | 24 | 34,522,905 | 22.07 ms | 240 | 1,309.0 ms |
+| [SQLite](bench/results/soak-sqlite.json) | 8 | 165,659,895 | 25.55 ms | 240 | 248.3 ms |
+
+Every final key matched its expected value. These [synthetic workloads](bench/README.md#endurance) used single database instances. ¹ The p99 estimate uses the upper edge of a latency bucket.
 <!-- endurance:end -->
 
 ## Contributing
